@@ -1,6 +1,6 @@
 # NCCL 2.32.6：按通信操作、算法和协议详细理解数据切分
 
-阅读顺序：[完整数据切分主线](13-host-device-data-split.md) → 本章 → 对应专题。本文不用自定义字母代号表示数据块、通信通道或通信操作。源码变量和固定英文名称保留，首次使用紧跟中文解释；地址区间 [起点,终点) 不含终点。
+阅读顺序：[完整数据切分主线](13-host-device-data-split.md) → 本章 → 对应专题。本文不用自定义字母代号表示数据块、通信通道或通信操作。图中直接使用真实源码变量名（包括 chunkSize、chunkCount、loopSize、loopCount、chunkOffset、offset、sliceSize），中文只解释变量的含义，不替代变量名；地址区间 [起点,终点) 不含终点。
 
 ## 1. 先分清三个层次
 
@@ -11,6 +11,27 @@
 通信参与者编号（rank）是通信器中的逻辑编号，不等于物理 GPU 编号。通信通道（channel）是并行执行和连接组织单位，不等于网络队列对（Queue Pair）。数据块（chunk）是算法一次处理的用户数据范围；数据片（slice）是原语处理该数据块时的子范围；连接进度步（step）用于连接同步和循环缓冲复用，不等于一块固定大小的有效用户数据。
 
 ![七种算法的数据地址组织与三种协议的物理缓冲布局](figures/algorithm-protocol-data-layout.svg)
+
+## 变量名随算法变化：不能用一套自造名称替代
+
+|设备算法及操作|源码块长度变量（元素，除特别说明）|源码循环跨度变量|当前循环/块地址变量|
+|---|---|---|---|
+|AllReduce / Ring|chunkCount|loopCount = nranks × chunkCount|gridOffset、elemOffset、chunk、chunkOffset、offset、nelem|
+|AllReduce / Tree|chunkCount|无独立 loopCount；elemOffset += chunkCount|gridOffset、elemOffset、offset、nelem|
+|AllReduce / CollNetDirect|chunkSize = work->collnet.chunkCount|loopSize = nChannels × direct->nHeads × chunkSize|gridOffset、bid、direct->headRank、offset、nelem；netRegUsed 决定排列|
+|AllReduce / CollNetChain|chunkSize = work->collnet.chunkCount|loopSize = nChannels × chunkSize|gridOffset、bid、offset、nelem|
+|AllReduce / NVLS，oneNode|chunkSize（ncclCollCbdPart 输出）|loopCount = nvls->nHeads × chunkSize|gridOffset、elemOffset、nvls->headRank、chunkOffset、offset、lastChunkSize、nelem|
+|AllReduce / NVLS，多节点|chunkSize = work->collnet.chunkCount|loopSize = nChannels × nvls->nHeads × chunkSize|gridOffset、bid、nvls->headRank、offset、nelem；regUsed / netRegUsed|
+|AllReduce / NVLSTree|chunkCount|loopCount = nvls->nHeads × chunkCount|gridOffset、elemOffset、nvls->headRank、chunkOffset、offset、lastChunkCount、nelem|
+|AllGather / Ring|chunkCount|elemOffset += chunkCount（常规路径）|partOffset、partCount、elemOffset、dataOffset、rankDest、offset、nelem|
+|ReduceScatter / Ring|chunkCount|elemOffset += chunkCount|gridOffset、channelCount、elemOffset、dataOffset、rankDest、offset、nelem|
+|Broadcast / Reduce / Ring|chunkCount|elemOffset += chunkCount|gridOffset、channelCount、elemOffset、offset、nelem|
+|AllGather / ReduceScatter / PAT|chunkCount|PatAGAlgorithm / PatRSAlgorithm 生成步骤，不套 Ring 的 loopCount|channelOffset、channelCount、recvDim、sendDim、inpIx、outIx|
+|AllGather / ReduceScatter / CollNetDirect 或多节点 NVLS|chunkSize 或 chunkCount（按设备函数）|railGridOffset += nChannels × chunkSize 或 chunkCount|railAllBeg、railAllEnd、countPerRank、part、denseToUserRank、userOneBeg|
+|Send / Recv|chunkSize（字节）|cursor 按实际处理长度推进|partBeg、partEnd、bytes、cursor、n|
+|内部 AllGatherV 批量广播|works[w].chunkSize（字节）|每项按 delta 推进|works[w].bytes、works[w].bytes_done、offset、delta|
+
+这些是设备函数中的实际名称。Host calcCollChunking 中的 chunkSize、loopSize、proxyOp->sliceSize 均以字节计，与同名 Device 局部变量分别阅读。
 
 ## 2. 完整常规算法与协议组合表
 
@@ -82,8 +103,8 @@
 |---|---:|---:|---:|
 |通信通道 0 的有效元素数|2,101,248|2,099,200|2,101,248|
 |通信通道 1 的有效元素数|2,096,556|2,098,604|2,096,556|
-|名义数据块元素数|524,288|8,192|144,000|
-|每通道一满圈的元素数|2,097,152|32,768|576,000|
+|chunkCount（初始，元素）|524,288|8,192|144,000|
+|loopCount（元素）|2,097,152|32,768|576,000|
 |通信通道 0 的循环次数|2|65|4|
 |通信通道 1 的循环次数|1|65|4|
 |通信通道 0 尾圈的实际数据块步长|1,024|512|93,312|
@@ -107,8 +128,8 @@
 
 |计算量|普通协议|低延迟协议|128 字节行低延迟协议|
 |---|---:|---:|---:|
-|主机名义数据块有效字节|524,288|32,768|71,040|
-|名义数据块元素数|131,072|8,192|17,760|
+|Host chunkSize / loopSize（字节，nChannels 参数为 1）|524,288|32,768|71,040|
+|Device chunkCount（元素）|131,072|8,192|17,760|
 |通信通道 0 循环次数|17|257|119|
 |通信通道 1 循环次数|16|257|119|
 |通信通道 0 最后数据块的有效元素|4,096|2,048|5,568|
