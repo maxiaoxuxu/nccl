@@ -1,5 +1,7 @@
 # 一次 AllReduce 究竟切几层？
 
+与 2.12.12 参考章节使用完全相同的 4,197,804 FP32 输入的全链路图解，见 [Host 提交、GPU 数据切分与 Proxy/RDMA](13-host-device-data-split.md)。本页保留原有 4,194,303 FP32 教学算例，两页的输入与尾圈结果不同。
+
 假设四个 rank 都各自持有一份同长度的 FP32 数组，调用 `ncclAllReduce(..., ncclSum, ...)`。对每个下标 i，四个输出都应得到四个输入在 i 处的和。实现可以把不同下标分给不同 channel 并行处理。下面沿 **普通多 rank、Ring、Simple、CBD 调度** 这条实际路径追踪一个下标。CBD 是设备 work 注释中的 continuous-byte-distribution，表示把连续区间分给通道。
 
 ![双通道、四个块与末块的元素边界](figures/layout.svg)
