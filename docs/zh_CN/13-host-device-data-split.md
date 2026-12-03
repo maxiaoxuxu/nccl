@@ -4,7 +4,7 @@
 
 **读法：** 先从一段真实长度的用户数据算出每层地址，再看 Host 如何提交这些参数，最后追踪其中一片怎样进入 NET。其他算法和协议统一进入 [按通信操作、算法与协议分类的数据切分详解](14-data-split-by-algorithm-protocol.md)，逐项覆盖 28 种常规组合及特殊路径。
 
-## 阅读前先认识名称（不需要记自定义缩写）
+## 阅读前：源码变量原名与中文解释（图上必须保留变量原名）
 
 |名称|在本章中的具体含义|
 |---|---|
@@ -19,7 +19,47 @@
 |首通道、中间通道、末通道|countLo、countMid、countHi 分别保存三类通道的元素数；中间通道字段表示每一条中间通道的长度|
 |普通网络传输（NET）、先进先出循环缓冲区（FIFO）、远程直接内存访问（RDMA）、网络队列对（QP）|网络传输路径、循环缓冲区、远程内存数据传输机制、网卡的工作队列组合|
 
-下文尽量使用中文完整名称，源码真实变量、函数名称及协议固定英文名称保留以方便搜索。32 位浮点数每个元素占 4 字节；所有未注明字节的地址区间均按元素下标理解。
+图上、公式中和数值表中优先使用完整的源码变量名，例如 chunk、chunkSize、chunkCount、loopSize、loopCount、sliceSize、gridOffset；中文仅作解释，不作为变量的替代标签。不使用 C0、ch0 等自造缩写。32 位浮点数每个元素占 4 字节；所有未注明字节的地址区间均按元素下标理解。
+
+## 核心变量对照：先区分 Host 与 Device 的单位
+
+下面的每个值都对应第 1 节的 AllReduce / Ring / Simple 算例（4 ranks、2 channels、float、普通 CBD 路径、无调优插件）。Host 的 calcCollChunking 在普通 CBD 分配完成后，分别对首、中、末通道类别传入 nChannels=1；不能把通信任务的两个实际通道再乘一次。
+
+|源码真实变量|函数或成员|单位|本例数值 / 作用|
+|---|---|---|---|
+|task->count|scheduleCollTasksToPlan|元素|4,197,804，用户输入总元素数|
+|cellSize|ncclComputeCollChannelLayout|字节|16,384，Host 分配 cell 的大小|
+|elementsPerCell|ncclComputeCollChannelLayout|元素|4,096，每 cell 的元素数|
+|work->cbd.countLo / work->cbd.countHi|ncclDevWorkColl|元素|2,101,248 / 2,096,556，首末通道长度|
+|stepSize|Host: calcCollChunking|字节|524,288，协议缓冲 / NCCL_STEPS|
+|chunkSteps / sliceSteps|Host: calcCollChunking|连接进度步|4 / 2，一个 chunk 和一个 slice 分别占的进度步|
+|chunkSize|Host: calcCollChunking|字节|2,097,152，名义有效数据块长度|
+|grainSize|Host: calcCollChunking|字节|512，块长度编码粒度|
+|work->cbd.chunkGrainsLo / work->cbd.chunkGrainsHi|ncclDevWorkColl|grain 个数|4,096 / 4,096，用来传递名义块长|
+|loopSize / proxyOp->loopSize|Host: calcCollChunking|字节|8,388,608，单通道 Ring 一满圈的名义用户数据量|
+|proxyOp->sliceSize|Host: calcCollChunking|字节|1,048,576，名义片长，不是所有实际发送长度|
+|gridOffset|Device: runRing|元素下标|通道 0 为 0；通道 1 为 2,101,248|
+|channelCount|Device: runRing|元素|当前通道有效数据总量|
+|chunkCount|Device: runRing|元素|初始 524,288；通道 0 尾圈为 1,024|
+|loopCount|Device: runRing|元素|初始 nranks × chunkCount = 2,097,152；尾圈不改变|
+|elemOffset|Device: runRing|元素下标|通道内相对循环起点，通道 0 取 0、2,097,152|
+|remCount|Device: runRing|元素|channelCount − elemOffset；通道 0 尾圈剩 4,096|
+|chunk|Device: runRing|块编号|0、1、2、3；通信顺序由 ringIx 和当前原语阶段决定|
+|chunkOffset|Device: runRing|元素下标|chunk × chunkCount；尾圈 chunk=3 时为 3,072|
+|offset|Device: runRing|元素下标|gridOffset + elemOffset + chunkOffset；尾圈 chunk=3 时为 2,100,224|
+|nelem|Device: runRing|元素|min(chunkCount, remCount − chunkOffset)，本次有效长度；尾圈 chunk=3 时为 1,024|
+|srcIx / dstIx|Device: genericOp|元素下标|本例 directSend 将 runRing 的 offset 同时传入二者|
+|stepSize / connStepSize|Device: Simple 原语|元素|本例普通专用缓冲均为 131,072；特殊连接可以不同|
+|SlicePerChunk / StepPerSlice|Device: Simple 原语模板|片数 / 进度步|2 / 2|
+|slice|Device: genericOp|片编号|0、1；不是自造代号|
+|sliceSize|Device: genericOp|元素|完整 chunk 初值 262,144；尾块初值 8,192，实际第一片裁为 1,024，第二片为 0|
+|offset|Device: genericOp|元素下标|chunk 内相对地址，尾块两片分别为 0、1,024；不同于 runRing 的 offset|
+|connFifo[step % NCCL_STEPS].size|Device: waitPeer|字节|尾圈第一片 4,096，第二片 0|
+|proxyOp->nsteps|Host: calcCollChunking|连接进度步|通道 0 为 48；通道 1 为 24（普通 NET 连接方向预算）|
+
+[Host 公式](../../src/enqueue/enqueue.cc#L2294-L2494) · [设备 work 解码](../../src/include/device.h#L313-L336) · [Ring 设备循环](../../src/device/all_reduce.h#L14-L81) · [Simple 分片](../../src/device/prims_simple.h#L179-L304)。
+
+特别注意：上述 Host 与 Device 的单位只对指定函数与路径成立。例如 CollNetDirect 的设备函数也存在 chunkSize 和 loopSize，但二者以元素计，不是 Host 的字节变量。各算法真实变量的对照见[第 14 章](14-data-split-by-algorithm-protocol.md)。
 
 ## 1. 同旧版输入：一份数据到底切几次？
 
