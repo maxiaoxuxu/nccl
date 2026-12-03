@@ -4,6 +4,7 @@
 |---|---|
 |沿同一份数据从 Host 提交到 GPU、Proxy、QP，并与旧版比较？|[完整数据切分主线（与 2.12.12 同输入）](13-host-device-data-split.md)|
 |不同算法与协议分别怎么切分？哪些组合支持？|[七种算法、三种协议、28 种常规组合完整分类](14-data-split-by-algorithm-protocol.md)|
+|复制引擎怎样把一份数据写到所有 GPU？|[AllGather 四卡数据布局、单播/组播、同步和跨节点远端写](15-copy-engine-allgather.md)|
 |一份输入被切几层？怎么计算 offset？|[通道、圈、chunk、slice，含完整 FP32 算例与变量表](01-data-layout.md)|
 |同一块如何在四张卡上归约，最后落到哪个地址？|[五种 Ring 的逐步原语、缓冲布局与其他算法](02-ring.md)|
 |相同输入改走 Tree，每棵树的根是谁、每个 rank 处理哪段？|[四节点双树、线程分组与尾块算例](07-tree-allreduce.md)|
