@@ -58,6 +58,8 @@ selectTransport 会检查 P2P、SHM、NET 等连接能力。即使两个 rank �
 |lkey、rkey、mhandle|本地 SGE 的访问 key、远端目标区间的 key、网络插件的注册句柄|发送选择适用设备的 key。一个已注册区间可以服务多个 slice、多个请求和多条 QP。[WR 设置](../../src/transport/net_ib/p2p.cc#L175)|
 |mrCache、addr、pages、refs|按物理设备查找已注册的页区间；命中后增加引用计数|未命中时才调用实际注册 API。fd、设备能力、relaxed ordering 影响所走的注册分支。[注册与复用](../../src/transport/net_ib/reg.cc#L10)|
 
+<a id="qp-request-example"></a>
+
 ### 一条连接上的 4 个 QP 怎样分一笔 1,000 字节的请求？
 
 固定一个有方向的 sendComm/recvComm，两端各 1 个物理设备，`NCCL_IB_QPS_PER_CONNECTION=4`，两端协商结果均为 4，不计可选 flush 等附加资源。建立阶段先按本地和远端设备数、QP 配置算 nqps，在两端创建匹配的数据 QP。请求阶段另行读取 splitDataOnQps 选择本请求使用的数量。[建立](../../src/transport/net_ib/connect.cc#L966) · [创建发送端 QP](../../src/transport/net_ib/connect.cc#L733) · [请求选择](../../src/transport/net_ib/common.h#L450)
@@ -85,6 +87,8 @@ MR 缓存覆盖当前请求的页范围时复用注册。释放句柄会减小�
 |何时回收|host 路径把可回收 plan 交给 callbackQueue。FIFO 的生产和消费位置单独维护。|graph 释放相应用户对象时，persistentDestructor 将计划交回 callbackQueue，reclaimPlan 减引用并按存储类型清理；一次 replay 返回后仍可再次执行。|
 
 源码定位：[最初选择](../../src/enqueue/enqueue.cc#L1758) · [预算](../../src/enqueue/enqueue.cc#L1798) · [改用 Args 的条件](../../src/enqueue/enqueue.cc#L245) · [三种上传分支](../../src/enqueue/enqueue.cc#L1400) · [注册析构](../../src/enqueue/enqueue.cc#L1919) · [回收](../../src/enqueue/enqueue.cc#L1624) · [grid](../../src/enqueue/enqueue.cc#L1950)
+
+<a id="communicator-reclaim"></a>
 
 ## 谁负责整个 communicator 的收尾？
 

@@ -48,6 +48,8 @@
 
 ![固定同一条环，AllGather 的输出槽和 ReduceScatter 的输入槽互为方向](figures/collective-addresses.svg)
 
+<a id="ring-address-example"></a>
+
 ### 先固定一个可以核对的元素
 
 令每个 rank 的输入为 `S_r[k] = 100*r + k`，选择 SUM，每个 rank 的 API `count = 4`，观察段内元素下标 1。下文地址写作 FP32 下标，例如下标 9 对应指针基址加 36 字节。AllGather、Broadcast 在 host 把任务换成 int8 并换算 count，故下表的 FP32 地址还原到这两种实际设备 work 时须乘 4。观察单个元素不要求运行时把四个元素切成四条消息。[任务归一化](../../src/enqueue/enqueue.cc#L2999)
@@ -59,6 +61,8 @@
 |AllGather|本地 sendbuff[1]=201，属于全局段 2|下标 1、5、9、13 分别得到 1、101、201、301|
 |ReduceScatter|各源 rank 的 sendbuff 都有 16 个元素；rank 2 所属段的段内元素来自各源的下标 9|本 rank 的 recvbuff[1] 得 636|
 |AllReduce|每个下标都对四份输入分别归约|各 rank 的 recvbuff[k] 都是 600+4k；例如下标 5 得 620|
+
+<a id="ring-allgather-reduce-scatter"></a>
 
 #### AllGather 与 ReduceScatter 逐跳对照
 
@@ -73,11 +77,15 @@
 
 例如 ReduceScatter 的段 2 从 rank 1 开始，按 **1 → 3 → 0 → 2** 传输。在下标 9 上，109 发给 rank 3，加 309 得 418；rank 0 加 9 得 427；rank 2 加 209 得 **636**，写出的地址从长输入的下标 9 变成短输出的下标 1。另三个 rank 同时推进其他目的段。[AllGather 的四步](../../src/device/all_gather.h#L49) · [ReduceScatter 的四步](../../src/device/reduce_scatter.h#L38)
 
+<a id="ring-broadcast-reduce-allreduce"></a>
+
 #### Broadcast、Reduce 和 AllReduce 在哪一跳结束？
 
 - **Broadcast，root=1。** 从 1 发给 3，3 和 0 边写边转发，2 发现自己的 nextRank 等于 root，执行末次接收。Root 在 sendbuff 与 recvbuff 分开时也会把自己的结果写进 recvbuff。[root 和末跳分支](../../src/device/broadcast.h#L44)
 - **Reduce，root=1。** root 的后继 3 先发送 301，rank 0 加 1，rank 2 加 201，rank 1 收到 503 再加 101，写 recvbuff[1]=604。判定起点用 prevRank==root，判定写最终输出用 rank==root。[三类角色](../../src/device/reduce.h#L34)
 - **AllReduce。** 用一圈四个块（`chunk = 0, 1, 2, 3`）、每块 4 个 FP32 举例。rank 2 的环位置是 1，它在七次本地调用中依次发送 `chunk = 0`；归约转发 `chunk = 3`、`chunk = 2`；归约写出并转发 `chunk = 1`；复制转发 `chunk = 0`、`chunk = 3`；最后收 `chunk = 2`。`chunk = 1` 含下标 5，这个元素沿 **1 → 3 → 0 → 2** 归约为 105+305+5+205=620，随后 **2 → 1 → 3 → 0** 分发最终值。每个 rank 有七次本地调用，其中六次带发送，流水中邻居的发送和接收相互配对。[七次调用](../../src/device/all_reduce.h#L40) · [完整末圈](08-ring-protocols.md)
+
+<a id="ring-primitive-buffers"></a>
 
 ### 从原语名称读懂缓冲区角色
 

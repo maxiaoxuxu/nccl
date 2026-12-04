@@ -1,6 +1,6 @@
 # Tree AllReduce：四个 rank 怎样处理同一个下标
 
-沿用[上一章的 Ring 算例](01-data-layout.md)：四个 rank 各有 4,194,303 个 FP32，做 sum。固定普通 CBD 调度、两个工作通道、各通道原先为空、Simple 缓冲 4 MiB，无 tuner 覆盖。本章把算法改为普通 Tree。为了从源码算出具体父子编号，再指定四个节点、每节点一个 rank，节点号等于 rank 号，建树时有一条原始通道及其配对副本，两棵树用于本次 work。这是可复算的输入，实际机器可从初始化日志核对自己的树。[建树日志的字段顺序](../../src/graph/connect.cc#L181)
+沿用[数据切分入门的 Ring 算例](01-data-layout.md)：四个 rank 各有 4,194,303 个 FP32，做 sum。固定普通 CBD 调度、两个工作通道、各通道原先为空、Simple 缓冲 4 MiB，无 tuner 覆盖。本章把算法改为普通 Tree。为了从源码算出具体父子编号，再指定四个节点、每节点一个 rank，节点号等于 rank 号，建树时有一条原始通道及其配对副本，两棵树用于本次 work。这是可复算的输入，实际机器可从初始化日志核对自己的树。[建树日志的字段顺序](../../src/graph/connect.cc#L181)
 
 **从一个元素看**，channel 决定它属于哪棵树，chunk 决定它随哪批元素传输。该树上的四个 rank 都贡献本地下标相同的值。叶子向上发送，内部节点把自己的输入加到子树部分和，根加上自己的值并启动广播。最终每个 rank 都在自己的 recvbuff 的原下标得到同一结果。[Tree 设备循环](../../src/device/all_reduce.h#L146)
 
@@ -18,6 +18,8 @@
 |3|2 / 无|无 / 1|
 
 ## 数组切几层，每个变量管哪一层
+
+本例固定 Simple 以便跟踪树的每个节点。Tree 的 Simple、LL、LL128 块长和尾块对照在[数据切分主章](13-host-device-data-split.md#tree-data-layout)。
 
 按上一章把用户数组计入第一层的口径，Tree + Simple 可以读成**用户数组 → channel 连续段 → chunk → Simple slice**。本例一个 chunk 只有一个 slice，两者的有效区间重合。根、内部节点、叶子描述同一 chunk 经过的节点。每深入一层树，元素范围保持一致。Ring 的一圈还会按环位置选择不同 rank chunk，Tree 的循环直接按 chunkCount 向后移。[Ring 循环](../../src/device/all_reduce.h#L33) · [Tree 根及两组线程的循环](../../src/device/all_reduce.h#L166)
 

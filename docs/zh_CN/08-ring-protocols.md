@@ -1,6 +1,6 @@
 # Ring AllReduce 的同一个末尾元素怎样经过 Simple、LL 和 LL128
 
-四个 rank 各有 4,194,303 个 FP32，做 sum。观察最后一个下标 **i = 4,194,302**。沿用[双通道 Ring 算例](01-data-layout.md)，让同一个操作分别走三种协议。三者共用 `runRing`。协议决定一圈能处理多少用户元素，以及一次发送要向连接 FIFO 发布多少字节。下面的地址均为半开区间，B 表示字节。[Ring 三种设备特化](../../src/device/all_reduce.h#L228) · [LL 和 LL128 入口](../../src/device/all_reduce.h#L763)
+沿用[入门章的双通道 Ring 算例](01-data-layout.md)，四个 rank 各输入 4,194,303 个 FP32，做 sum。只追最后一个下标 **i = 4,194,302**，看它随哪个尾块、以多少 FIFO 字节发送。三种协议共用 `runRing`，再进入各自的原语实现。数据切分主章的 [4,197,804 元素算例](13-host-device-data-split.md#ring-same-input)用于和 2.12.12 对照。[Ring 三种设备特化](../../src/device/all_reduce.h#L228) · [LL 和 LL128 入口](../../src/device/all_reduce.h#L763)
 
 **算例条件。** 固定普通 CBD 调度、环顺序 0 → 1 → 2 → 3 → 0、两个工作通道、单任务、无历史负载。采用各协议自己的默认缓冲，无 chunk tuner 覆盖。比较发送长度时取普通 FIFO 路径、启用连接 FIFO 元数据、LL 处在普通发送步。协议是本例的输入，真实作业的选择可查初始化和 tuning 日志。[调优结果写回](../../src/enqueue/enqueue.cc#L2280) · [三个缓冲分别初始化](../../src/init.cc#L1008)
 
@@ -8,13 +8,10 @@
 
 ## 用户数组到 Ring chunk
 
+先用[协议缓冲、装填比例与步数总表](13-host-device-data-split.md#protocol-capacity)求 Host 块长，再看本例怎样编码并推进。
+
 |Host 或 Device 的中间量|Simple|LL|LL128|
 |---|---:|---:|---:|
-|连接缓冲 `buffSizes[protocol]`（B）|4,194,304|524,288|4,915,200|
-|Host `stepSize = 缓冲 / 8`（B）|524,288|65,536|614,400|
-|`chunkSteps / sliceSteps`（协议步）|4 / 2|1 / 1|1 / 1|
-|`chunkSize`（用户数据 B）|2,097,152|32,768|576,000|
-|`grainSize`（用户数据 B）|512|16|1,920|
 |`chunkGrainsHi = chunkSize / grainSize`|4,096|2,048|300|
 |`chunkCount`（每个名义 chunk 的 FP32 数）|524,288|8,192|144,000|
 |`loopCount = 4 × chunkCount`（本通道每满圈的 FP32 数）|2,097,152|32,768|576,000|
@@ -39,6 +36,8 @@
 
 以 LL128 为例，channel 1 经过 3 个满圈后还剩 2,097,151 − 3 × 576,000 = **369,151** 个元素。尾圈先向上均分给 4 个位置，再向上对齐到 16 B，即 4 个 FP32，得到步长 92,288。`chunk = 3` 起点是 2,097,152 + 3 × 576,000 + 3 × 92,288 = **4,102,016**，剩余 92,287 个元素。i 是 `chunk = 3` 内第 92,286 号元素。若直接按名义 144,000 个元素计算尾圈 `chunk = 3` 的起点，会越过本通道末尾。[尾圈循环](../../src/device/all_reduce.h#L33) · [均分及对齐公式](../../src/include/coll_sizes.h#L137)
 
+<a id="fifo-lengths"></a>
+
 ## 从 nelem 算到一次 FIFO 发送长度
 
 |协议|谁把用户数据变成 FIFO 字节|尾块的计算|
@@ -47,7 +46,7 @@
 |LL|`LLGenericOp` 用 `EltPerLine = 8 / sizeof(T)` 算行数，每行依次放 data1、flag1、data2、flag2，各 4 B。接收方核对两个 flag 后拼回 64 位数据。|向上取整 8,191 / 2 = 4,096 行，登记 4,096 × 16 = **65,536 B**。周期性 cleanup 命中时登记整个 step 并清理其余行，小消息也可能发布整槽。[行定义](../../src/include/nccl_device/impl/ll__types.h#L14) · [写槽长及清理](../../src/device/prims_ll.h#L67) · [读取 flag](../../src/device/prims_ll.h#L102) · [行数计算](../../src/device/prims_ll.h#L245)|
 |LL128|`WireWordPerSlice = 32 × 8 = 256` 个 64 位字，合 2,048 B。每个 warp slice 含 16 条 128 B 行。每行有 15 个数据字、1 个 flag，故 `DataEltPerSlice = 480` 个 FP32。|92,287 = 192 × 480 + 127，发送登记 193 × 2,048 = **395,264 B**。最后一组只剩 127 个有效 FP32，写用户输出时按 `eltInSlice` 裁剪。[片长与发送公式](../../src/device/prims_ll128.h#L292) · [尾部写回](../../src/device/prims_ll128.h#L154)|
 
-LL128 中有两个尺度。Host 计算 `sliceSteps = 1` 描述这次连接进度推进一个 step。设备 `GenericOp` 内的 warp slice 描述一个 warp 一次处理的一批数据，因此一个 step 可以容纳多批。看一个固定长度最容易分清行与批的差别。若一次原语发送 **481 个 FP32**，用户只有 1,924 B。普通 LL 登记 241 × 16 = **3,856 B**，LL128 登记 2 × 2,048 = **4,096 B**。满行利用率能算名义容量，短消息还要按各自的发送粒度向上取整。[LL 发送](../../src/device/prims_ll.h#L247) · [LL128 发送与步推进](../../src/device/prims_ll128.h#L306)
+LL128 的 Host `sliceSteps = 1` 管连接进度。设备 `GenericOp` 中的 warp slice 管一个 warp 每次装填的数据量，一个 step 可以容纳多批。[481 元素的短消息对照](13-host-device-data-split.md#protocol-capacity)给出按各自发送粒度取整的结果。[LL 发送](../../src/device/prims_ll.h#L247) · [LL128 发送与步推进](../../src/device/prims_ll128.h#L306)
 
 ## 这些长度怎样交给网络
 
