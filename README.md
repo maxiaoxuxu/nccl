@@ -1,6 +1,6 @@
 # NCCL 2.32.6 中文源码分析
 
-[Host 到 GPU/Proxy 的完整数据切分（旧新版对照）](docs/zh_CN/13-host-device-data-split.md) · [算法与协议完整分类](docs/zh_CN/14-data-split-by-algorithm-protocol.md) · [基础数据切分图](docs/zh_CN/01-data-layout.md) · [中文源码阅读入口](START_HERE_ZH.md) · [离线源码索引](docs/zh_CN/reader.html)
+[完整数据切分：Host、GPU、Proxy 与 RDMA](docs/zh_CN/13-host-device-data-split.md) · [28 种算法与协议组合](docs/zh_CN/13-host-device-data-split.md#algorithm-protocol-matrix) · [基础数据切分图](docs/zh_CN/01-data-layout.md) · [中文源码阅读入口](START_HERE_ZH.md) · [离线源码索引](docs/zh_CN/reader.html)
 
 # NCCL
 

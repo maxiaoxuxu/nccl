@@ -30,17 +30,21 @@ def verify_sources():
 
 
 def verify_links():
-    files = [ROOT / "START_HERE_ZH.md", *DOC.rglob("*.md")]
+    files = [ROOT / "README.md", ROOT / "START_HERE_ZH.md", *DOC.rglob("*.md")]
     n = 0
     for file in files:
         for target in re.findall(r"\]\(([^)\s]+)\)", file.read_text()):
-            if target.startswith(("https:", "http:", "#")):
+            if target.startswith(("https:", "http:")):
                 continue
             path, _, anchor = target.partition("#")
-            link = (file.parent / unquote(path)).resolve()
+            link = (file.parent / unquote(path)).resolve() if path else file
             assert link.exists(), (file, target)
-            if re.fullmatch(r"L\d+", anchor):
-                assert 1 <= int(anchor[1:]) <= len(link.read_bytes().splitlines()), (file, target)
+            lines = re.fullmatch(r"L(\d+)(?:-L(\d+))?", anchor)
+            if lines:
+                first, last = int(lines[1]), int(lines[2] or lines[1])
+                assert 1 <= first <= last <= len(link.read_bytes().splitlines()), (file, target)
+            elif anchor and link.suffix == ".md":
+                assert f'id="{unquote(anchor)}"' in link.read_text(), (file, target)
             n += 1
     for svg in (DOC / "figures").glob("*.svg"):
         ElementTree.parse(svg)
@@ -219,20 +223,32 @@ def verify_reader():
         data = b64decode(uri.split(",", 1)[1])
         assert (DOC / "figures" / (figure + ".svg")).read_bytes() == data, figure
 
+    expected_chapters = {
+        path.stem for path in DOC.glob("[0-9][0-9]-*.md")
+        if "本页原内容已移入" not in path.read_text()
+    }
+    assert set(chapters) == expected_chapters
+    assert set(figures) == {path.stem for path in (DOC / "figures").glob("*.svg")}
+
     class ChapterLinks(HTMLParser):
         def handle_starttag(self, tag, attrs):
             attrs = dict(attrs)
             if tag == "img":
-                assert attrs["src"] in figures.values(), attrs["src"][:80]
-            if tag == "a":
+                assert attrs["data-figure"] in figures, attrs
+            if tag == "a" and "href" in attrs:
                 href = attrs["href"]
+                if href.startswith("https://"):
+                    return
                 assert href.startswith("#"), href
                 params = parse_qs(href[1:])
                 if "file" in params:
                     lines = db["source"][params["file"][0]].splitlines()
                     assert 1 <= int(params["line"][0]) <= len(lines), href
                 else:
-                    assert params["chapter"][0] in chapters, href
+                    chapter = params["chapter"][0]
+                    assert chapter in chapters, href
+                    if "section" in params:
+                        assert f'id="{params["section"][0]}"' in chapters[chapter][1], href
 
     for _, body in chapters.values():
         ChapterLinks().feed(body)

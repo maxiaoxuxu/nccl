@@ -1,8 +1,6 @@
 # 一次 AllReduce 究竟切几层？
 
-[不同算法与协议的完整数据切分分类（28 种常规组合）](14-data-split-by-algorithm-protocol.md)。
-
-与 2.12.12 参考章节使用完全相同的 4,197,804 FP32 输入的全链路图解，见 [Host 提交、GPU 数据切分与 Proxy/RDMA](13-host-device-data-split.md)。本页保留原有 4,194,303 FP32 教学算例，两页的输入与尾圈结果不同。
+与 2.12.12 参考章节使用完全相同的 4,197,804 FP32 输入的全链路图解，见 [Host 提交、GPU 数据切分与 Proxy/RDMA](13-host-device-data-split.md)。本页保留原有 4,194,303 FP32 教学算例，随后可在同一主章查阅 [28 种常规算法与协议组合](13-host-device-data-split.md#algorithm-protocol-matrix)。
 
 假设四个 rank 都各自持有一份同长度的 FP32 数组，调用 `ncclAllReduce(..., ncclSum, ...)`。对每个下标 i，四个输出都应得到四个输入在 i 处的和。实现可以把不同下标分给不同 channel 并行处理。下面沿 **普通多 rank、Ring、Simple、CBD 调度** 这条实际路径追踪一个下标。CBD 是设备 work 注释中的 continuous-byte-distribution，表示把连续区间分给通道。
 
@@ -41,9 +39,9 @@
 |去填充|每 cell 有 4,096 个 FP32，最后少 1 个 FP32|通道 0 为 `[0, 2097152)`，通道 1 为 `[2097152, 4194303)`|
 |Host chunk|4 MiB / 8 = 524,288 B/step；每 chunk 4 steps|2,097,152 B/chunk；Simple grain 为 512 B，故写入 4,096 grains|
 |Device chunk/loop|4,096 × (512/4)；再乘 4 ranks|524,288 元素/chunk；2,097,152 元素/满圈|
-|通道 1 的尾圈|2,097,151 除 4 向上取整，按 16 B 即 4 个 FP32 对齐|块步长仍为 524,288，C3 只剩 524,287 个元素|
-|通道 1 的 C3|起点 `2,097,152 + 0 + 3 × 524,288`|元素区间 `[3670016,4194303)`；字节区间 `[14680064,16777212)`|
-|C3 的两个 slice|名义 262,144 个 FP32/片，裁掉最后一个元素|第一片 262,144，第二片 262,143；第二片起点为元素 3,932,160|
+|通道 1 的尾圈|2,097,151 除 4 向上取整，按 16 B 即 4 个 FP32 对齐|块步长仍为 524,288，`chunk = 3` 只剩 524,287 个元素|
+|通道 1 的 `chunk = 3`|起点 `2,097,152 + 0 + 3 × 524,288`|元素区间 `[3670016,4194303)`；字节区间 `[14680064,16777212)`|
+|`chunk = 3` 的两个 slice|名义 262,144 个 FP32/片，裁掉最后一个元素|第一片 262,144，第二片 262,143；第二片起点为元素 3,932,160|
 
 因此当环位置 0 在通道 1 首次调用 `directSend`，可在断点核对 `chunk=3, offset=3670016, nelem=524287`。offset 在每个 rank 自己的缓冲区中解释。两个 rank 的同一下标指向各自对应的逻辑数据。
 
@@ -81,6 +79,6 @@
 |`chunkSteps`、`sliceSteps`、`SlicePerChunk`、`StepPerSlice`|协议步数或片数|本例 Host 为 4、2，GPU 模板为 2、2；即 2 slices/chunk、2 steps/slice|
 |`stepSize`、`connStepSize`、`sliceSize`|Host stepSize 为 B，Simple GPU 侧的三个局部长度为元素|设备默认 stepSize=buffSizes/8/sizeof(T)，连接槽地址用 connStepSize；动态 sliceSize 还被剩余元素数裁剪|
 |`step`、`connStepCache`、`head/tail`|连接累计同步进度|等待角色检查对端缓存进度，发布角色更新进度；在常规 FIFO 地址分支，槽下标为 step % NCCL_STEPS|
-|`nstepsPerLoop`、`nchunksPerLoop`、`proxyOp->nsteps`|算法链路推进次数、块个数、代理协议步数|RingTwice 是 2(R−1)、R；普通 Host 公式为 2(R−1) × nLoops × chunkSteps，后续注册或特化路径可覆盖|
+|`nstepsPerLoop`、`nchunksPerLoop`、`proxyOp->nsteps`|算法链路推进次数、块个数、代理协议步数|RingTwice 是 `2 × (nranks − 1)`、`nranks`；普通 Host 公式为 `nstepsPerLoop × nLoops × chunkSteps`，后续注册或特化路径可覆盖|
 
 Simple 的动态片长公式为 `max(ceil(nelem/(16×SlicePerChunk))×16, nominalSliceElements/32)`，再在每片执行时裁到剩余长度。这里的 16 以元素为单位；Ring 尾块的对齐参数 16 以字节为单位。直接访问 peer 缓冲或已注册 NET 缓冲时要看指针选择分支，用户数据可能绕开常规 FIFO 数据区。[Simple 模板实参](../../src/device/all_reduce.h#L231) · [片长公式](../../src/include/coll_sizes.h#L129) · [direct 与 FIFO 指针选择](../../src/device/prims_simple.h#L104) · [代理步数](../../src/enqueue/enqueue.cc#L2482)

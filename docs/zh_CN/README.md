@@ -1,22 +1,14 @@
 # NCCL 2.32.6 中文源码阅读地图
 
-|从哪个问题开始|跟随哪份讲解|
-|---|---|
-|沿同一份数据从 Host 提交到 GPU、Proxy、QP，并与旧版比较？|[完整数据切分主线（与 2.12.12 同输入）](13-host-device-data-split.md)|
-|不同算法与协议分别怎么切分？哪些组合支持？|[七种算法、三种协议、28 种常规组合完整分类](14-data-split-by-algorithm-protocol.md)|
-|复制引擎怎样把一份数据写到所有 GPU？|[AllGather 四卡数据布局、单播/组播、同步和跨节点远端写](15-copy-engine-allgather.md)|
-|一份输入被切几层？怎么计算 offset？|[通道、圈、chunk、slice，含完整 FP32 算例与变量表](01-data-layout.md)|
-|同一块如何在四张卡上归约，最后落到哪个地址？|[五种 Ring 的逐步原语、缓冲布局与其他算法](02-ring.md)|
-|相同输入改走 Tree，每棵树的根是谁、每个 rank 处理哪段？|[四节点双树、线程分组与尾块算例](07-tree-allreduce.md)|
-|同一个 Ring 末块换 LL 或 LL128，FIFO 上发多长？|[三个协议的容量、尾圈地址、flag 和发送粒度](08-ring-protocols.md)|
-|谁创建通道、选算法、打包计划并启动 kernel？|[communicator、Host 调度与 GPU 执行](03-execution.md)|
-|AlltoAll、P2P、跨机 IB 怎样继续切分？|[peer 段、4 KiB 对齐、FIFO、QP 和 MR](04-transport.md)|
-|为什么相同四卡，小消息用 1 个通道，大消息用 2 个？|[拓扑初筛、候选模型、阈值和最后的 launch](09-tuning.md)|
-|用户段按全局 rank 还是环位置编号？|[在非顺序四卡环上逐跳核对五种操作](10-ring-addresses.md)|
-|NIC 完成、GPU 用完、计划释放分别看哪个字段？|[CUDA Graph、Proxy、IB 完成与回收](11-completion.md)|
-|换成专门算法后，段地址和通信步骤怎样变化？|[CollNetDirect、NVLS、NVLSTree 和 PAT，含地址表和实际调度轨迹](12-special-algorithms.md)|
-|要按函数名、类型或路径查定义和分支？|[文件与符号索引](05-index.md) · [离线源码图解](reader.html)|
-|如何核验算例、从 Source Insight 或 VS Code 跳图？|[使用与核验](06-verification.md)|
+|建议顺序|要解决的问题|章节|
+|---|---|---|
+|1. 数据布局|一份输入切几层？`countLo`、`countMid`、`countHi` 如何形成区间？|[数据切分入门，含多通道与空尾块算例](01-data-layout.md)|
+|2. 端到端算例|Host 如何把指针和长度交给 GPU？尾圈、slice、FIFO 与 RDMA 怎么对应？|[数据切分主章，含三协议对照、28 种组合与旧版对照](13-host-device-data-split.md)|
+|3. 初始化和选型|通信器怎样建环、建树、放置 work？拓扑和消息大小如何影响算法、协议与通道数？|[初始化到 kernel](03-execution.md) · [通道与调优](09-tuning.md)|
+|4. Ring 与 Tree|全局 rank 和环位置怎么影响地址？三协议怎样装填最后一块？Tree 的父子关系怎样决定上下行？|[五种 Ring 的逐跳地址](02-ring.md) · [Ring 三协议](08-ring-protocols.md) · [Tree AllReduce](07-tree-allreduce.md)|
+|5. 其他算法与执行路径|注册如何改变 CollNet、NVLS 的寻址？PAT 一步读写哪里？复制引擎如何完成 AllGather？|[CollNet、NVLS、PAT、RMA 与 GIN](12-special-algorithms.md) · [复制引擎 AllGather](15-copy-engine-allgather.md)|
+|6. 网络与资源回收|Send/Recv、AlltoAll 怎样分段？网络请求怎样分给 QP？GPU、Proxy、CUDA Graph 各何时完成或回收？|[P2P、NET/IB、QP/MR 与完成时序](04-transport.md)|
+|随时查阅|按文件、类型、函数、行号搜索，或复核图与算例|[文件与符号索引](05-index.md) · [离线阅读器](reader.html) · [编辑器定位与核验](06-verification.md)|
 
 ## 按源码目录阅读
 

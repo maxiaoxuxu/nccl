@@ -19,6 +19,8 @@
 4. **GPU 执行。** doLaunches 按计划调用 ncclLaunchKernel。ncclKernelMain 根据 channelMask 将 blockIdx.x 映射到实际 channelId，加载 work batch 到共享内存，再选择对应函数；RunWorkColl 的模板参数决定执行 Ring、Tree 等实现。若位图仅 1、3 两位置位，block 0 和 1 分别处理 channel 1 和 3。[launch](../../src/group.cc#L476) · [位图与分派](../../src/device/common.h#L420) · [调用特化](../../src/device/common.h#L333)
 5. **CPU Proxy。** 对需要网络推进的操作，计划保存每通道的 proxy 描述。GPU 原语和代理通过 FIFO 的数据、进度和标志配合。进度线程执行 transport 回调，NET 传输可以进一步走 IB 或其他已选网络插件。[代理保存与启动](../../src/enqueue/enqueue.cc#L1579) · [进度线程](../../src/proxy.cc#L956) · [NET/IB](04-transport.md)
 
+通道数量的数值推导见 [拓扑与调优](09-tuning.md)，描述符里的区间和块长见 [数据切分主章](13-host-device-data-split.md#ring-simple-walkthrough)。
+
 ## 在调试器里查哪个对象
 
 |对象|生命周期和关键字段|怎样用它定位问题|

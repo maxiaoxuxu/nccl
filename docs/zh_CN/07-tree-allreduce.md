@@ -44,7 +44,7 @@
 |最后一个 chunk 的有效元素|524,287|131,071|
 |最后一个 chunk 的有效 slice 长度（FP32）|262,144 与 262,143|131,071|
 
-上次 Ring 的 C3 覆盖 [3,670,016, 4,194,303)。同一区间在 Tree 中正好是 channel 1 的第 12、13、14、15 号 chunk（从 0 编号），前三个各 131,072 个元素，最后一个 131,071 个，共 524,287 个。Host 对 TreeUpDown 令 nchunksPerLoop 和 nstepsPerLoop 都为 1；这些是代理进度公式的量。四节点树仍有三条父子边。[Host 的模式与步数](../../src/enqueue/enqueue.cc#L2444) · [Ring 与 Tree 的特化](../../src/device/all_reduce.h#L228)
+上次 Ring 的 `chunk = 3` 覆盖 [3,670,016, 4,194,303)。同一区间在 Tree 中正好是 channel 1 的第 12、13、14、15 号 chunk（从 0 编号），前三个各 131,072 个元素，最后一个 131,071 个，共 524,287 个。Host 对 TreeUpDown 令 nchunksPerLoop 和 nstepsPerLoop 都为 1；这些是代理进度公式的量。四节点树仍有三条父子边。[Host 的模式与步数](../../src/enqueue/enqueue.cc#L2444) · [Ring 与 Tree 的特化](../../src/device/all_reduce.h#L228)
 
 ## 跟踪末尾一个下标，直到四份输出
 

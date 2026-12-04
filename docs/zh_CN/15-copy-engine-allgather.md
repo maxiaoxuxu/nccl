@@ -2,6 +2,8 @@
 
 版本为 NCCL 2.32.6（上游提交 `ad2d192c`）。主例使用四张 GPU，每张卡一个 rank，整个通信器属于同一个可直接访问显存的通信组。调用链按默认 `NCCL_ENQUEUE_REARCH_ENABLE=0` 追踪。以下数字是按源码计算的示例；“一条复制”指 NCCL 提交的一条数据复制描述，硬件可以将它分解成多次传输。
 
+常规 GPU kernel、对称内核与复制引擎的入口见 [数据切分主章的特殊路径](13-host-device-data-split.md#other-paths)。
+
 ## 1. 先分清通信成员、访问方式和执行硬件
 
 | 名词与源码写法 | 用例子说明它的作用 |
@@ -55,18 +57,7 @@
 
 ## 4. 图二：CPU 从公共接口怎样走到具体实现？
 
-```mermaid
-flowchart TD
-    Api["ncclAllGather 调用 ncclAllGatherConfigImpl"] --> Enter["ncclEnqueueCheck 调用 taskAppend"]
-    Enter --> Gate{"显式零线程块策略并满足 CE 条件，或命中域内自动规则？"}
-    Gate -->|否| Normal["collTaskAppend 进入常规集合调度"]
-    Gate -->|是| Queue["ceCollTaskAppend 保存任务；首次使用安排初始化"]
-    Queue --> Plan["组执行时生成 plan 并设置 isCeColl"]
-    Plan --> Launch["doLaunches 调用 ncclLaunchCeColl"]
-    Launch --> Team{"一个 LSA team 覆盖整个通信器？"}
-    Team -->|是| Local["ncclCeAllGather"]
-    Team -->|否| Network["ncclHierCeAllGather"]
-```
+![AllGather API 进入常规调度或复制引擎的分支](figures/ce-allgather-dispatch.svg)
 
 1. **记录参数。** `ncclAllGatherConfigImpl()` 将应用地址、元素数、类型和执行流写入 `ncclInfo`，交给 `ncclEnqueueCheck()`。默认路径在 `taskAppend()` 中丢弃零元素操作，单 rank 另走 `ncclLaunchOneRank()`；四卡例继续查发送、接收地址对应的窗口。[公共入口](../../src/collectives.cc#L131-L159) · [入队入口](../../src/enqueue/enqueue.cc#L3593-L3613) · [默认任务分支](../../src/enqueue/enqueue.cc#L3415-L3468)
 2. **判断资格。** 域内路径要求驱动版本至少 12.5、`comm->symmetricSupport` 成立、组覆盖整个通信器，已找到的窗口不能含主机内存段。接收侧须有 `NCCL_WIN_COLL_SYMMETRIC`，发送侧可对称注册也可未对称注册。教学或实测时可以给两侧都注册对称窗口。[注册类型判定](../../src/sym_kernels.cc#L657-L674) · [域内准入](../../src/ce_coll.cc#L175-L216)
@@ -76,19 +67,7 @@ flowchart TD
 
 ## 5. 图三：ncclCeAllGather 内部，单播和组播怎样执行？
 
-```mermaid
-flowchart TD
-    Ready["ncclMemOpSync 等待全组就绪"] --> Choose{"ncclCeAllGatherUseMulticast 的结果"}
-    Choose -->|单播| Self{"输入已经在本卡结果槽中？"}
-    Self -->|否| Copy["加入本卡复制"]
-    Self -->|是| Peers["依次求其他成员的目标地址"]
-    Copy --> Peers
-    Peers --> Ulist["每个远端一条数据复制描述"]
-    Choose -->|组播| Multi["取得 mcDstPtr，加入一条覆盖全组的数据复制"]
-    Ulist --> Batch["ncclCeLaunchBatchOps 向执行流提交"]
-    Multi --> Batch
-    Batch --> Done["ncclMemOpSync 等待全组完成"]
-```
+![复制引擎 AllGather 的单播与组播，以及提交前后的同步](figures/ce-allgather-modes.svg)
 
 **方法如何选。** `hasLsaMultimem` 表示具备对组内多个目标进行一次写入所需的多播内存访问能力。缺少它时返回单播。有能力时，若设置非负 `NCCL_CE_COLL_AG_MULTICAST_THRESHOLD`，每个 rank 的字节数小于等于该值就选组播；默认值为 -1，由成本模型结合消息、rank 数、捕获状态、是否原地等因素估算。比较失败回到单播。这个阈值只管**进入 CE 后选哪种复制方式**；前一节的 `NCCL_SYM_CE_THRESHOLD` 管 Blackwell 上是否自动进入 CE。[选择函数](../../src/ce_coll.cc#L82-L103) · [成本模型](../../src/tuning/ce_model.cc#L56-L112)
 

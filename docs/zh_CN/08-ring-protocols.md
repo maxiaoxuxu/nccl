@@ -23,21 +23,21 @@
 2. **从 Host 到 Device。** Host 按 `grainSize` 向下对齐，再把每段的 chunk 编成 grain 数。设备用 `grain 数 × (grainSize / sizeof(T))` 解出 `chunkCount`。LL 的 16 B grain 按**用户数据**计，填满这个 grain 需要两条 16 B 的 LL FIFO 行。[Host 对齐](../../src/enqueue/enqueue.cc#L2442) · [写入 work](../../src/enqueue/enqueue.cc#L790) · [设备解码](../../src/include/device.h#L304)
 3. **通道边界也要重算。** LL 将 AllReduce 的调度流量权重由 2 乘 4 得到 8，Host 分配 cell 由 16,384 B 降至 4,096 B。在本例中，Simple 和 LL128 共 1,024 个 cell，LL 共 4,096 个 cell。两条空通道平分完整 cell，最后扣掉 1 个 FP32，三者算出的 channel 1 恰好都是 **[2,097,152, 4,194,303)**。在混合任务或已有历史负载的情况下，要重新跑布局函数。[任务权重](../../src/enqueue/enqueue.cc#L552) · [布局入口](../../src/enqueue/enqueue.cc#L755) · [按 cell 分段并扣填充](../../src/channel.cc#L34)
 
-## 顺着 i 找到尾圈 C3 的有效区间
+## 顺着 i 找到尾圈 `chunk = 3` 的有效区间
 
-观察环位置 0 在**最后一圈的第一个发送原语**。它发 C3，环位置 1、2 先后加入本地贡献，位置 3 加入最后一份并写出 C3，再分发给其余位置。LL 和 LL128 的 directSend 经 PrimitivesWithoutDirect 转到各自的 send，再调用 LLGenericOp 或 GenericOp。三个协议共用这条环路。对于 i，每个 rank 的用户缓冲字节偏移均为 4 × 4,194,302 = **16,777,208**。[设备原语转发](../../src/device/primitives.h#L121) · [LL 的 send](../../src/device/prims_ll.h#L388) · [LL128 的 send](../../src/device/prims_ll128.h#L414) · [首发块与尾圈对齐](../../src/device/all_reduce.h#L34) · [归约完成并转发](../../src/device/all_reduce.h#L58)
+观察环位置 0 在**最后一圈的第一个发送原语**。它发 `chunk = 3`，环位置 1、2 先后加入本地贡献，位置 3 加入最后一份并写出 `chunk = 3`，再分发给其余位置。LL 和 LL128 的 directSend 经 PrimitivesWithoutDirect 转到各自的 send，再调用 LLGenericOp 或 GenericOp。三个协议共用这条环路。对于 i，每个 rank 的用户缓冲字节偏移均为 4 × 4,194,302 = **16,777,208**。[设备原语转发](../../src/device/primitives.h#L121) · [LL 的 send](../../src/device/prims_ll.h#L388) · [LL128 的 send](../../src/device/prims_ll128.h#L414) · [首发块与尾圈对齐](../../src/device/all_reduce.h#L34) · [归约完成并转发](../../src/device/all_reduce.h#L58)
 
 |channel 1，圈编号从 0 开始|Simple|LL|LL128|
 |---|---:|---:|---:|
 |最后一圈编号|0|63|3|
 |进入该圈时剩余 `remCount`（FP32）|2,097,151|32,767|369,151|
-|本圈重新对齐后的 C0 到 C1 步长（FP32）|524,288|8,192|92,288|
-|C3 起点 `offset`（用户数组下标）|3,670,016|4,186,112|4,102,016|
-|C3 实际 `nelem`（FP32）|524,287|8,191|92,287|
-|C3 用户有效数据（B）|2,097,148|32,764|369,148|
-|该 C3 在普通发送步发布的 FIFO 长度（B）|1,048,576、1,048,572，两次|65,536，一次|395,264，一次|
+|尾圈重算后的 `chunkCount`（FP32）|524,288|8,192|92,288|
+|`chunk = 3` 起点 `offset`（用户数组下标）|3,670,016|4,186,112|4,102,016|
+|`chunk = 3` 实际 `nelem`（FP32）|524,287|8,191|92,287|
+|`chunk = 3` 用户有效数据（B）|2,097,148|32,764|369,148|
+|该 `chunk = 3` 在普通发送步发布的 FIFO 长度（B）|1,048,576、1,048,572，两次|65,536，一次|395,264，一次|
 
-以 LL128 为例，channel 1 经过 3 个满圈后还剩 2,097,151 − 3 × 576,000 = **369,151** 个元素。尾圈先向上均分给 4 个位置，再向上对齐到 16 B，即 4 个 FP32，得到步长 92,288。C3 起点是 2,097,152 + 3 × 576,000 + 3 × 92,288 = **4,102,016**，剩余 92,287 个元素。i 是 C3 内第 92,286 号元素。若直接按名义 144,000 个元素计算尾圈 C3 的起点，会越过本通道末尾。[尾圈循环](../../src/device/all_reduce.h#L33) · [均分及对齐公式](../../src/include/coll_sizes.h#L137)
+以 LL128 为例，channel 1 经过 3 个满圈后还剩 2,097,151 − 3 × 576,000 = **369,151** 个元素。尾圈先向上均分给 4 个位置，再向上对齐到 16 B，即 4 个 FP32，得到步长 92,288。`chunk = 3` 起点是 2,097,152 + 3 × 576,000 + 3 × 92,288 = **4,102,016**，剩余 92,287 个元素。i 是 `chunk = 3` 内第 92,286 号元素。若直接按名义 144,000 个元素计算尾圈 `chunk = 3` 的起点，会越过本通道末尾。[尾圈循环](../../src/device/all_reduce.h#L33) · [均分及对齐公式](../../src/include/coll_sizes.h#L137)
 
 ## 从 nelem 算到一次 FIFO 发送长度
 

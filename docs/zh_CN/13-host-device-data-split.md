@@ -1,10 +1,25 @@
-# NCCL 2.32.6：从 Host 提交到 GPU 数据切分、Proxy 与 RDMA
+# NCCL 2.32.6 数据切分：Host 提交、GPU 执行、Proxy 与 RDMA
 
-本章按 [2.12.12 的 Host、GPU 与 Proxy 数据分片图解](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/codex/nccl-2.12.12-full-source-walkthrough/docs/zh_CN/14_Host代理_GPU数据传输与分片.md) 的阅读顺序重新推导。旧版公式不是新版的源码证据。当前源码定位基线为 [8f35276](https://github.com/maxiaoxuxu/nccl/commit/8f352769840a556b4cbb96e633c4ebd8a36483ee)，版本由 [version.mk](../../makefiles/version.mk#L10-L14) 确认为 2.32.6。
+沿用 [2.12.12 数据分片图解](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/codex/nccl-2.12.12-full-source-walkthrough/docs/zh_CN/14_Host代理_GPU数据传输与分片.md) 的输入：四个 rank，每个 rank 有 4,197,804 个 FP32 元素。先推导 Ring/Simple 的地址和连接进度，再用同一输入比较 Ring 与 Tree 的三种协议。版本由 [version.mk](../../makefiles/version.mk#L9-L13) 确认为 2.32.6。
 
-**读法：** 先从一段真实长度的用户数据算出每层地址，再看 Host 如何提交这些参数，最后追踪其中一片怎样进入 NET。其他算法和协议统一进入 [按通信操作、算法与协议分类的数据切分详解](14-data-split-by-algorithm-protocol.md)，逐项覆盖 28 种常规组合及特殊路径。
+|读到哪里|能查到什么|
+|---|---|
+|[1. 概念与变量](#terms)|`chunkSize`、`chunkCount`、`loopSize`、`loopCount`、`sliceSize` 在哪个函数出现，用什么单位|
+|[2. Ring/Simple 全链路](#ring-simple-walkthrough)|从通道区间、尾圈、数据片，到 Host 提交、FIFO、Proxy 请求和 QP|
+|[3. 算法和协议支持矩阵](#algorithm-protocol-matrix)|五种操作、七种算法、三种协议，共 28 种常规组合|
+|[4. 三种协议与七种算法的切分公式](#protocol-layout)|缓冲容量、步数、同输入算例、各算法的变量与地址|
+|[5. 特殊路径](#other-paths)|批量广播、P2P、AlltoAll、Gather、Scatter、对称内核、复制引擎和单边通信|
+|[6. 版本对照与核验](#version-comparison)|2.12.12 和 2.32.6 的差异、例子和验证范围|
 
-## 阅读前：源码变量原名与中文解释（图上必须保留变量原名）
+<a id="terms"></a>
+
+## 1. 先分清通信操作、算法、协议与单位
+
+- 通信操作（Collective）决定输入和输出的含义。例如 AllReduce 输出每个下标的归约结果，AllGather 将各 rank 的数据拼成完整数组。
+- 通信算法（Algorithm）决定数据由谁发送、接收、归约和分发。例如 Ring 按环位置推进，Tree 沿父子关系归约和广播。
+- 通信协议（Protocol）决定有效数据如何装进连接缓冲、如何发布就绪状态以及推进多少个 step。例如 Simple、LL 和 LL128 使用不同的缓冲布局。
+
+本章图与公式使用源码变量名。同名的 Host 与 Device 局部变量需结合函数和单位阅读。地址区间采用半开区间 `[起点, 终点)`。FP32 每元素占 4 字节。用 `sizeof(T)` 从元素下标换算字节偏移时，`T` 指实际设备模板类型。
 
 |名称|在本章中的具体含义|
 |---|---|
@@ -19,11 +34,9 @@
 |首通道、中间通道、末通道|countLo、countMid、countHi 分别保存三类通道的元素数；中间通道字段表示每一条中间通道的长度|
 |普通网络传输（NET）、先进先出循环缓冲区（FIFO）、远程直接内存访问（RDMA）、网络队列对（QP）|网络传输路径、循环缓冲区、远程内存数据传输机制、网卡的工作队列组合|
 
-图上、公式中和数值表中优先使用完整的源码变量名，例如 chunk、chunkSize、chunkCount、loopSize、loopCount、sliceSize、gridOffset；中文仅作解释，不作为变量的替代标签。不使用 C0、ch0 等自造缩写。32 位浮点数每个元素占 4 字节；所有未注明字节的地址区间均按元素下标理解。
+### 1.1 Ring/Simple 变量和单位
 
-## 核心变量对照：先区分 Host 与 Device 的单位
-
-下面的每个值都对应第 1 节的 AllReduce / Ring / Simple 算例（4 ranks、2 channels、float、普通 CBD 路径、无调优插件）。Host 的 calcCollChunking 在普通 CBD 分配完成后，分别对首、中、末通道类别传入 nChannels=1；不能把通信任务的两个实际通道再乘一次。
+下面的每个值都对应第 2 节的 AllReduce / Ring / Simple 算例（4 ranks、2 channels、float、普通 CBD 路径、无调优插件）。Host 的 calcCollChunking 在普通 CBD 分配完成后，分别对首、中、末通道类别传入 nChannels=1；不能把通信任务的两个实际通道再乘一次。
 
 |源码真实变量|函数或成员|单位|本例数值 / 作用|
 |---|---|---|---|
@@ -59,9 +72,9 @@
 
 [Host 公式](../../src/enqueue/enqueue.cc#L2294-L2494) · [设备 work 解码](../../src/include/device.h#L313-L336) · [Ring 设备循环](../../src/device/all_reduce.h#L14-L81) · [Simple 分片](../../src/device/prims_simple.h#L179-L304)。
 
-特别注意：上述 Host 与 Device 的单位只对指定函数与路径成立。例如 CollNetDirect 的设备函数也存在 chunkSize 和 loopSize，但二者以元素计，不是 Host 的字节变量。各算法真实变量的对照见[第 14 章](14-data-split-by-algorithm-protocol.md)。
+<a id="ring-simple-walkthrough"></a>
 
-## 1. 同旧版输入：一份数据到底切几次？
+## 2. Ring/Simple 全链路：从用户数组追到一次 RDMA 请求
 
 固定 4 个通信参与者、每 rank 的输入为 4,197,804 个 32 位浮点数（16,791,216 字节），环形算法（Ring）+ 普通协议（Simple），2 条工作 channel，单个任务从 通信通道 0 开始且无历史负载，普通 CBD 与专用 NET FIFO；协议缓冲 4 MiB（每 MiB 为 1,048,576 字节），无 tuner 修改 chunk，环顺序 0→1→2→3→0。以上为便于版本对照的算例条件，不代表所有机器实际选择。各地址使用半开区间，单位未标注时为 32 位浮点数 元素。
 
@@ -80,7 +93,7 @@
 
 原始数组加上 channel、loop、chunk、slice 是五层用户数据视角；step 是连接进度，不是独立的等长用户数据分区。cell/grain 分别是 Host 分配与编码单位；网络请求内部还可能继续按 QP 切分。
 
-### 1.1 Host：先求两个 channel 的连续区间
+### 2.1 Host：先求两个 channel 的连续区间
 
 [负载权重与 cell 分配](../../src/channel.cc#L17-L79) · [scheduleCollTasksToPlan](../../src/enqueue/enqueue.cc#L755-L805)
 
@@ -99,7 +112,7 @@
 
 这里 通信通道 0 有 513 个 cell，通信通道 1 剩 512 个 cell，再从 通信通道 1 扣除 596 个填充元素。注意不能按 count/2 直接平分，也不能把旧版的 bid 乘以每圈跨度当成新版通道起点。
 
-### 1.2 Host：再算每个区间的基准 chunk
+### 2.2 Host：再算每个区间的基准 chunk
 
 [calcCollChunking](../../src/enqueue/enqueue.cc#L2294-L2343) · [容量换算](../../src/include/coll_sizes.h#L103-L133) · [按 grain 对齐及 Proxy 步数](../../src/enqueue/enqueue.cc#L2440-L2494)
 
@@ -117,7 +130,7 @@
 
 Host 对 首通道、末通道 分别以 nChannels=1 调用 calcCollChunking；传入的 nBytes 为该段的实际用户字节数（这里不是调度负载）。设备用 ncclCollCbdPart 解码当前通道的区间及基准 chunkCount。
 
-### 1.3 GPU：通信通道 0 有两圈，通信通道 1 只有一圈
+### 2.3 GPU：通信通道 0 有两圈，通信通道 1 只有一圈
 
 [解码 CBD](../../src/include/device.h#L313-L336) · [runRing](../../src/device/all_reduce.h#L14-L81) · [尾圈 16 字节 对齐](../../src/include/coll_sizes.h#L135-L142)
 
@@ -141,14 +154,14 @@ nelem       = min(chunkCount, remCount − chunkOffset)
 
 |块号|通信通道 0 首圈区间|通信通道 0 尾圈区间|通信通道 1 唯一一圈区间|
 |---|---|---|---|
-|数据块 0|[0,524288)|[2097152,2098176)|[2101248,2625388)|
-|数据块 1|[524288,1048576)|[2098176,2099200)|[2625388,3149528)|
-|数据块 2|[1048576,1572864)|[2099200,2100224)|[3149528,3673668)|
-|数据块 3|[1572864,2097152)|[2100224,2101248)|[3673668,4197804)|
+|`chunk = 0`|[0,524288)|[2097152,2098176)|[2101248,2625388)|
+|`chunk = 1`|[524288,1048576)|[2098176,2099200)|[2625388,3149528)|
+|`chunk = 2`|[1048576,1572864)|[2099200,2100224)|[3149528,3673668)|
+|`chunk = 3`|[1572864,2097152)|[2100224,2101248)|[3673668,4197804)|
 
 通信通道 1 数据块 3 的步长为 524,140，而实际长度只有 524,136，末端裁掉 4 个元素。通信通道 0 尾圈四块正好 1,024 个元素。尾圈重算的是局部 chunkCount，外层 loopCount 保持最初算出的步幅。若候选块超出剩余范围，原语将负 nelem 钳为 0。
 
-### 1.4 GPU：chunk 内再切 slice
+### 2.4 GPU：chunk 内再切 slice
 
 [Simple 原语的模板参数](../../src/device/all_reduce.h#L228-L236) · [genericOp](../../src/device/prims_simple.h#L179-L304)
 
@@ -156,7 +169,7 @@ nelem       = min(chunkCount, remCount − chunkOffset)
 
 ```text
 sliceSize = max(ceil(nelem / (16 × SlicePerChunk)) × 16,
-                (stepSizeElements × StepPerSlice) / 32)
+                (stepSize × StepPerSlice) / 32)
 实际长度 = min(sliceSize, nelem − 已处理元素)
 ```
 
@@ -168,28 +181,11 @@ sliceSize = max(ceil(nelem / (16 × SlicePerChunk)) × 16,
 
 每片推进 2 step，空片也保留协议进度。通信通道 1 数据块 3 第二片的用户起点为 3,673,668 + 262,080 = 3,935,748。所有地址是用户数组元素下标，乘 4 才是相对字节偏移。
 
-## 2. Host 怎么提交给 Device：传的是描述符，不是把张量复制给 kernel
+### 2.5 Host 提交给 Device 的指针、区间和工作描述符
 
 ![已有 Host 提交、任务队列和执行图](figures/host.svg)
 
-```mermaid
-flowchart TD
- A["ncclAllReduce：sendbuff / recvbuff / count / datatype"] --> B["ncclInfo → ncclTaskColl：调优、选算法协议"]
- B --> C["scheduleCollTasksToPlan：算 CBD / chunk"]
- C --> D["ncclDevWorkColl：指针、channelLo、channelHi（首末通道编号）、cbd.count 与 chunkGrains"]
- C --> P["ncclProxyOp：channelId、channelSize、loopOffset、nsteps"]
- D --> E["ncclAddWorkBatchToPlan → finishPlan → uploadWork"]
- E --> F["kernelArgs / workBuf：Args、Fifo 或 Persistent"]
- F --> G["ncclLaunchKernel：grid.x = popcount(channelMask)"]
- G --> H["GPU：blockIdx.x → 实际 channelId"]
- H --> I["loadWorkBatchToShmem → funcId → runRing"]
- I --> J["ncclCollCbdPart：gridOffset / channelCount / chunkCount"]
- J --> K["Primitives：读原用户数据，归约或写出"]
- P --> Q["ncclProxySaveOp / ncclProxyStart：需要代理的连接"]
- K --> R["协议缓冲与连接进度"]
- Q --> R
- R --> S["NET 插件 isend / irecv / test"]
-```
+![Host 提交的工作描述符与 Proxy 在连接缓冲处会合](figures/data-split-submission.svg)
 
 [API](../../src/collectives.cc#L192) · [计划构造](../../src/enqueue/enqueue.cc#L658) · [finishPlan](../../src/enqueue/enqueue.cc#L254-L264) · [uploadWork](../../src/enqueue/enqueue.cc#L1403-L1478) · [launch](../../src/enqueue/enqueue.cc#L1947-L1965) · [设备入口](../../src/device/common.h#L430-L495)
 
@@ -202,11 +198,11 @@ flowchart TD
 |channelMask、threadPerBlock|ncclKernelPlan / ncclDevKernelArgs|CUDA grid 及 block；block 编号对应位图第几个置位|
 |每通道字节区间、步骤|ncclProxyOp|仅为需要代理的 transport 安排连接推进|
 
-新版同一份 work 可以被多个 channel 的 batch 引用，存储分三路：参数区能容纳时用 Args；普通 FIFO 路径使用 workFifoBuf/workFifoBufDev；持久计划可用 Persistent 专用设备存储。三者是**工作描述符**的存放路径，不是通信 payload 的连接 FIFO。旧版每通道 workFifo 与 bid 的叙述不能直接迁移。Graph、持久化与释放时序见 [03-execution](03-execution.md) 和 [11-completion](11-completion.md)。
+新版同一份 work 可以被多个 channel 的 batch 引用，存储分三路：参数区能容纳时用 Args；普通 FIFO 路径使用 workFifoBuf/workFifoBufDev；持久计划可用 Persistent 专用设备存储。三者是**工作描述符**的存放路径，不是通信 payload 的连接 FIFO。旧版每通道 workFifo 与 bid 的叙述不能直接迁移。对象交接见 [初始化与 kernel 执行](03-execution.md)，Graph 与释放见 [传输、完成与回收](04-transport.md#plan-lifetime)。
 
-## 3. 从 GPU slice 到 Proxy、IB：追同一块数据
+### 2.6 从 GPU slice 到 Proxy、IB：追同一块数据
 
-限定 通信通道 0 的普通专用 NET 发送连接，历史 step 从 0 开始且无注册直通或共享缓冲；环位置 0 在每圈第一次发送 数据块 3，首圈本方向推进 24 step。第二圈 数据块 3 的两个 slice 如图 1：step 24 和 26，分别用 缓冲槽 0、2；第一片的数据源为 sendbuff + 2,100,224 个 32 位浮点数。这里不是以用户数组 offset 来选择连接 slot。
+限定 通信通道 0 的普通专用 NET 发送连接，历史 step 从 0 开始且无注册直通或共享缓冲；环位置 0 在每圈第一次发送 数据块 3，首圈本方向推进 24 step。第二圈 数据块 3 的两个 slice 见本节开头的数据布局图。step 24 和 26，分别用缓冲槽 0、2。第一片的数据源为 sendbuff + 2,100,224 个 32 位浮点数。这里不是以用户数组 offset 来选择连接 slot。
 
 |阶段|第一个 slice|第二个 slice|
 |---|---|---|
@@ -221,7 +217,7 @@ flowchart TD
 
 发送端 GPU 写入长度并发布数据就绪进度；发送 Proxy 按连接状态提交 isend，test 后推进完成及槽位回收。接收 Proxy 先安排 irecv，等请求完成及必要 flush 后发布 tail；接收 GPU 消费再更新 head。两端各有自己的连接状态。GPU 直接写 peer/用户缓冲、共享 FIFO offset、NET 注册及 GPU 发起网络路径必须分别判断，不能强行套普通专用槽地址。
 
-### 3.1 为什么同一操作两个 Channel 的 Proxy 步数不一样？
+#### 两个 channel 的 Proxy 为什么推进不同的步数？
 
 两阶段环形全归约（RingTwice） 的 nstepsPerLoop=2×(nranks−1)=6，nchunksPerLoop=4。Host 为每种 CBD 段分别调用 calcCollChunking，普通路径：
 
@@ -242,59 +238,246 @@ proxyOp.nsteps = 6 × nLoops × 4
 
 [Proxy 字段与通道的绑定](../../src/enqueue/enqueue.cc#L825-L848) · [nsteps 计算](../../src/enqueue/enqueue.cc#L2464-L2494)
 
-### 3.2 同一片 4096 字节 如何继续分给 QP？
+#### 这一片 4,096 字节怎样分给 QP？
 
 假设内置 IB 后端在一个物理设备上使用 4 个 QP，且配置使**该请求使用全部 4 QP**，权重相同。不能仅因 NCCL_IB_QPS_PER_CONNECTION=4 就认定一个请求一定被四分。GetNqpsPerRequest 根据 splitDataOnQps 选择 nqps 或 nDataQps。
 
 ```text
-本次网络请求 4096 字节（不是整段用户张量）
-  ├─ 网络队列对 0: [   0,1024)  1024 字节
-  ├─ 网络队列对 1: [1024,2048)  1024 字节
-  ├─ 网络队列对 2: [2048,3072)  1024 字节
-  └─ 网络队列对 3: [3072,4096)  1024 字节
-
-每 QP 长度 = min(剩余字节,
-                alignUp(ceil(请求字节 × deviceWeight /
-                             (100 × qpsPerDev)),128))
+length = min(reqs[r]->send.size - sendOffsets[r],
+             DIVUP(DIVUP(reqs[r]->send.size * weights[origDevIndex],
+                         100 * qpsPerDev[origDevIndex]),
+                   IB_WRITE_CHUNK_ALIGNMENT) * IB_WRITE_CHUNK_ALIGNMENT)
 ```
+
+|按请求选中的 QP 顺序|SGE 在本次 4,096 字节请求中的范围|有效字节|
+|---|---|---:|
+|0|[0, 1024)|1,024|
+|1|[1024, 2048)|1,024|
+|2|[2048, 3072)|1,024|
+|3|[3072, 4096)|1,024|
 
 这是一次请求内的 SGE payload 字节区间；WR、CQ、控制信息、物理网络包数另有尺度。同一个已注册内存区可以由多个请求、多个 QP 使用，不能据此认为 MR 数随切片或 QP 数线性增加。
 
-[QP 选择](../../src/transport/net_ib/common.h#L450) · [权重、对齐与裁剪](../../src/transport/net_ib/p2p.cc#L179-L194) · [MR 注册与复用](../../src/transport/net_ib/reg.cc#L10)
+[QP 选择](../../src/transport/net_ib/common.h#L450) · [权重、对齐与裁剪](../../src/transport/net_ib/p2p.cc#L179-L194) · [MR 注册与复用](../../src/transport/net_ib/reg.cc#L10) · [完整收发状态机与 1,000 字节 QP 算例](04-transport.md#net-completion)
 
-## 4. 换协议或算法：哪些切分公式保留，哪些变化？
+<a id="algorithm-protocol-matrix"></a>
 
-**完整支持矩阵、七种算法逐项的地址公式与具体示例、树形三协议的统一输入计算：** [数据切分分类详解](14-data-split-by-algorithm-protocol.md)。本节保留环形全归约算例作为快速对照。
+## 3. 常规算法和协议支持矩阵
 
-用同一个 4,197,804 32 位浮点数 输入。以下 Simple/LL/LL128 都限定默认协议缓冲、无 tuner 覆盖、普通 CBD、两个空通道的 Ring AllReduce。LL 的负载权重变成 8，故通道区间也不同。
+依据 [设备函数生成器](../../src/device/generate.py#L104-L155)、[算法注册表](../../src/config/algorithm_registry.cc#L33-L53)、[常规模型支持表](../../src/tuning/cost_model.cc#L244-L272) 交叉核对。下面仅列常规五种集合通信操作，不包含批量广播或对称内核等独立路径。每格明确写出支持的协议，空缺不是尚未分析，而是这条常规组合没有实现。
 
-|量|普通协议（Simple）|低延迟协议（LL）|128 字节行低延迟协议（LL128）|
+|通信操作|环形算法 Ring|树形算法 Tree|集合网络直连 CollNetDirect|集合网络链式 CollNetChain|NVLink 交换机集合通信 NVLS|NVLink 交换机与树形结合 NVLSTree|并行聚合树 PAT|
+|---|---|---|---|---|---|---|---|
+|全归约 AllReduce|Simple、LL、LL128|Simple、LL、LL128|Simple|Simple|Simple|Simple|不支持|
+|全收集 AllGather|Simple、LL、LL128|不支持|Simple|不支持|Simple|不支持|Simple|
+|归约后分散 ReduceScatter|Simple、LL、LL128|不支持|Simple|不支持|Simple|不支持|Simple|
+|广播 Broadcast|Simple、LL、LL128|不支持|不支持|不支持|不支持|不支持|不支持|
+|归约到指定参与者 Reduce|Simple、LL、LL128|不支持|不支持|不支持|不支持|不支持|不支持|
+
+总计 28 种：环形算法 15 种，树形算法 3 种，集合网络直连 3 种，集合网络链式 1 种，NVLink 交换机集合通信 3 种，NVLink 交换机与树形结合 1 种，并行聚合树 2 种。静态存在不代表运行时一定可用：还需满足硬件架构、数据类型、归约操作、拓扑、网络插件和配置。尤其不能因为 Host 的 calcCollChunking 中存在树形广播枚举就认定常规树形广播内核可用。
+
+<a id="protocol-layout"></a>
+
+## 4. 三种协议与七种算法的切分公式
+
+![七种算法的数据地址组织与三种协议的物理缓冲布局](figures/algorithm-protocol-data-layout.svg)
+
+### 4.1 三种协议的缓冲容量、数据片和进度
+
+固定本分支常用默认连接缓冲容量、不使用调优插件修改数据块大小。以下为普通未注册缓冲下的名义容量，实际尾块和注册直通路径可能不同。
+
+|比较项|普通协议 Simple|低延迟协议 LL（Low Latency）|128 字节行低延迟协议 LL128|
 |---|---:|---:|---:|
-|每 cell 32 位浮点数|4096|1024|4096|
-|Lo 元素数|2,101,248|2,099,200|2,101,248|
-|Hi 元素数|2,096,556|2,098,604|2,096,556|
-|名义 chunk 32 位浮点数|524,288|8,192|144,000|
-|本通道名义 loop 32 位浮点数|2,097,152|32,768|576,000|
-|通信通道 0 / 通信通道 1 圈数|2 / 1|65 / 65|4 / 4|
-|通信通道 0 / 通信通道 1 尾圈剩余|4096 / 2096556|2048 / 1452|373248 / 368556|
-|通信通道 0 / 通信通道 1 尾圈块步长|1024 / 524140|512 / 364|93312 / 92140|
-|通信通道 0 / 通信通道 1 尾圈 数据块 3 有效元素|1024 / 524136|512 / 360|93312 / 92136|
-|通信通道 0 / 通信通道 1 每普通代理连接方向 step|48 / 24|390 / 390|24 / 24|
+|默认协议缓冲总容量（字节）|4,194,304|524,288|4,915,200|
+|循环槽数量|8|8|8|
+|每个物理连接进度步的槽容量（字节）|524,288|65,536|614,400|
+|单个连接进度步的名义有效数据（字节）|524,288|32,768|576,000|
+|装填方式|普通数据及独立进度元数据|每 16 字节行含 8 字节数据、8 字节标记|每 128 字节行含 120 字节数据、8 字节标记|
+|用户数据编码粒度 grain（字节）|512|16|1,920|
+|普通环形全归约每数据块的进度步数|4|1|1|
+|普通环形全归约每数据片的进度步数|2|1|1|
+|普通环形全归约每数据块的有效字节|2,097,152|32,768|576,000|
 
-LL 的有效数据只占行的一半；LL128 每个 128 字节 行有 120 字节 数据，实际发送长度还受 warp 装填粒度影响。不能直接把 Simple 的 slice 字节数换个协议名。完整 flag、warp slice 和相同末尾元素的算例见 [08-ring-protocols](08-ring-protocols.md)。
+低延迟协议的标记让接收线程判断协议行是否已准备好。128 字节行低延迟协议中每个线程束（warp）一次装填 16 个协议行（2,048 字节），其中最多 1,920 字节是有效用户数据。该线程束装填单位不是 Host 定义的连接数据片。
 
-|通信路径（完整分类见第 14 章）|用户数据的切分方法|继续阅读|
+例如实际发送 481 个 32 位浮点数，用户数据为 1,924 字节：普通协议只登记 1,924 字节有效数据（若按多片推进则分开登记）；低延迟协议普通发送步登记 241 行 × 16 = 3,856 字节；128 字节行低延迟协议登记 2 × 2,048 = 4,096 字节。低延迟协议周期清理可能登记整槽，网络物理包数还要看网卡和传输插件。
+
+#### 每种操作的连接进度步数
+
+|通信操作、算法|普通协议：每数据块步数 / 每数据片步数|低延迟协议与128字节行低延迟协议|
 |---|---|---|
-|树形全归约（Tree AllReduce）|CBD 通道区间内，每次处理一个 chunk；树上父子访问同一用户区间，上行归约下行分发；不再乘 nranks 作为设备循环步幅|[07-tree-allreduce](07-tree-allreduce.md)；[runTreeUpDown/Split](../../src/device/all_reduce.h#L86-L180)|
-|环形全收集（Ring AllGather）|一个 rank 的贡献段内按通道、chunk 切分；输出按全局贡献者 rank 编址|[10-ring-addresses](10-ring-addresses.md)；[all_gather.h](../../src/device/all_gather.h)|
-|环形归约后分散（Ring ReduceScatter）|一个 rank 的输出段内按通道、chunk 切；输入叠加对应目标 rank 的段偏移|[10-ring-addresses](10-ring-addresses.md)；[reduce_scatter.h](../../src/device/reduce_scatter.h)|
-|环形广播与归约到指定参与者|通道区间内循环取块，分别沿 root 相关路径分发/归约|[10-ring-addresses](10-ring-addresses.md)；[broadcast.h](../../src/device/broadcast.h)、[reduce.h](../../src/device/reduce.h)|
-|集合网络、NVLink 交换机集合通信、并行聚合树|CollNet 有独立 work 成员；NVLS/PAT 的 head 或 step 描述符改变地址及进度公式，不可把 Ring 的 rank chunk 直接套上|[12-special-algorithms](12-special-algorithms.md)|
-|点对点发送和接收、普通全交换|先按 peer 和方向切消息（B），再按 channel part 切（4 KiB 对齐），再按设备 chunkSize 取实际字节；注册大块、对称 kernel 有独立分支|[04-transport](04-transport.md)；[sendrecv.h](../../src/device/sendrecv.h#L17-L85)|
+|环形全归约、环形全收集、环形归约后分散|4 / 2（每块两片）|1 / 1|
+|环形广播、环形归约到指定参与者|1 / 1|1 / 1|
+|树形全归约|1 / 1|1 / 1|
+|其余五种常规算法|1 / 1|不支持|
+|普通点对点发送或接收|1 / 1|仅低延迟协议，1 / 1|
 
-第 14 章新增全部常规算法协议矩阵及树形三协议同输入算例。专项章节各自有明确算例条件，部分使用 4,194,303 而不是本章的 4,197,804 个 32 位浮点数；读数值时先看输入，不应将两个算例的末块混用。本章的统一输入数值表仅覆盖三种 Ring 协议，不声称已经用同一组拓扑重新实测所有特化路径。
+环形全收集的网络设备卸载路径还会选择 ProtoSimple<1,1>，不套普通环形全收集的四步公式。点对点设备数据块大小由单独的调度计算。
 
-## 5. 2.12.12 与 2.32.6 数据切分对照
+源码：[默认进度步数](../../src/include/coll_sizes.h#L15-L32)、[协议容量和分片](../../src/include/coll_sizes.h#L103-L142)、[三个协议缓冲初始化](../../src/init.cc#L1008)、[低延迟协议原语](../../src/device/prims_ll.h#L245)、[128 字节行低延迟协议原语](../../src/device/prims_ll128.h#L292)、[网络卸载](../../src/device/all_gather.h#L92-L99)。
+
+### 4.2 各算法设备函数的真实变量名
+
+|设备算法及操作|源码块长度变量（元素，除特别说明）|源码循环跨度变量|当前循环/块地址变量|
+|---|---|---|---|
+|AllReduce / Ring|chunkCount|loopCount = nranks × chunkCount|gridOffset、elemOffset、chunk、chunkOffset、offset、nelem|
+|AllReduce / Tree|chunkCount|无独立 loopCount；elemOffset += chunkCount|gridOffset、elemOffset、offset、nelem|
+|AllReduce / CollNetDirect|chunkSize = work->collnet.chunkCount|loopSize = nChannels × direct->nHeads × chunkSize|gridOffset、bid、direct->headRank、offset、nelem；netRegUsed 决定排列|
+|AllReduce / CollNetChain|chunkSize = work->collnet.chunkCount|loopSize = nChannels × chunkSize|gridOffset、bid、offset、nelem|
+|AllReduce / NVLS，oneNode|chunkSize（ncclCollCbdPart 输出）|loopCount = nvls->nHeads × chunkSize|gridOffset、elemOffset、nvls->headRank、chunkOffset、offset、lastChunkSize、nelem|
+|AllReduce / NVLS，多节点|chunkSize = work->collnet.chunkCount|loopSize = nChannels × nvls->nHeads × chunkSize|gridOffset、bid、nvls->headRank、offset、nelem；regUsed / netRegUsed|
+|AllReduce / NVLSTree|chunkCount|loopCount = nvls->nHeads × chunkCount|gridOffset、elemOffset、nvls->headRank、chunkOffset、offset、lastChunkCount、nelem|
+|AllGather / Ring|chunkCount|elemOffset += chunkCount（常规路径）|partOffset、partCount、elemOffset、dataOffset、rankDest、offset、nelem|
+|ReduceScatter / Ring|chunkCount|elemOffset += chunkCount|gridOffset、channelCount、elemOffset、dataOffset、rankDest、offset、nelem|
+|Broadcast / Reduce / Ring|chunkCount|elemOffset += chunkCount|gridOffset、channelCount、elemOffset、offset、nelem|
+|AllGather / ReduceScatter / PAT|chunkCount|PatAGAlgorithm / PatRSAlgorithm 生成步骤，不套 Ring 的 loopCount|channelOffset、channelCount、recvDim、sendDim、inpIx、outIx|
+|AllGather / ReduceScatter / CollNetDirect 或多节点 NVLS|chunkSize 或 chunkCount（按设备函数）|railGridOffset += nChannels × chunkSize 或 chunkCount|railAllBeg、railAllEnd、countPerRank、part、denseToUserRank、userOneBeg|
+|Send / Recv|chunkSize（字节）|cursor 按实际处理长度推进|partBeg、partEnd、bytes、cursor、n|
+|内部 AllGatherV 批量广播|works[w].chunkSize（字节）|每项按 delta 推进|works[w].bytes、works[w].bytes_done、offset、delta|
+
+这些是设备函数中的实际名称。Host calcCollChunking 中的 chunkSize、loopSize、proxyOp->sliceSize 均以字节计，与同名 Device 局部变量分别阅读。
+
+### 4.3 Ring：五种操作、15 种组合
+
+普通路径先由主机端按照连续数据区间分配法（Continuous Byte Distribution，源码成员 cbd）计算每通道的区间，再由 GPU 解码。通道内算法不同，不能把全归约的四块一圈公式用于所有操作。
+
+|通信操作|输入与输出布局|通道内一轮处理|数据地址及最终位置|
+|---|---|---|---|
+|全归约 AllReduce|每参与者输入与输出均为 count 个元素|一轮包含 nranks 个数据块，先归约后分发|gridOffset + elemOffset + chunk × chunkCount；所有参与者相同下标归约|
+|全收集 AllGather|每参与者输入 count 个元素；输出 nranks × count|通道内每轮按一个贡献段中的数据块推进，环上转发不同贡献者的数据|段内地址 dataOffset；输出地址 dataOffset + rankDest × count|
+|归约后分散 ReduceScatter|输入 nranks × count；输出 count|通道内每轮处理一个目标段中的数据块|输入 dataOffset + rankDest × count；本地最终输出 dataOffset|
+|广播 Broadcast|根参与者输入 count；所有参与者输出 count|每轮一个数据块沿环传递|gridOffset + elemOffset；根发出，末端接收而不再转发|
+|归约到指定参与者 Reduce|每参与者输入 count；根参与者输出 count|每轮一个数据块沿环归约|gridOffset + elemOffset；根写入最终结果|
+
+变量解释：gridOffset 是当前通道在用户数组中的起点；elemOffset 是当前循环在通道内部的相对起点；chunk 是环内数据块编号；chunkCount 是一个数据块的名义元素数；dataOffset 是一个用户段内的地址；rankDest 是所处理用户段的全局参与者编号，不是环位置编号。全收集和普通广播的内部类型转换为 8 位整数后，内部一个元素就是一个字节，不能将其内部 count 再乘原始类型大小。
+
+#### 同一份 AllReduce 输入使用三种协议
+
+每 rank 仍输入 4,197,804 个 FP32 元素，四个 rank、两个初始空通道，使用默认协议缓冲与普通 CBD。没有 tuner 覆盖 `chunkSize`。LL 的 `trafficPerByte` 从 2 变为 8，Host 分配 `cellSize` 和通道边界时也随之变化。
+
+|源码变量或计算项|Simple|LL|LL128|
+|---|---:|---:|---:|
+|`elementsPerCell`（元素）|4096|1024|4096|
+|`countLo`（元素）|2,101,248|2,099,200|2,101,248|
+|`countHi`（元素）|2,096,556|2,098,604|2,096,556|
+|`chunkCount` 初值（元素）|524,288|8,192|144,000|
+|`loopCount`（元素）|2,097,152|32,768|576,000|
+|通道 0 / 1 的 `nLoops`|2 / 1|65 / 65|4 / 4|
+|通道 0 / 1 尾圈 `remCount`（元素）|4096 / 2096556|2048 / 1452|373248 / 368556|
+|通道 0 / 1 尾圈 `chunkCount`（元素）|1024 / 524140|512 / 364|93312 / 92140|
+|通道 0 / 1 尾圈 `chunk = 3` 的 `nelem`（元素）|1024 / 524136|512 / 360|93312 / 92136|
+|通道 0 / 1 每普通代理连接方向的 `proxyOp->nsteps`|48 / 24|390 / 390|24 / 24|
+
+全归约尾圈将本通道剩余元素向上均分给所有参与者，再向上对齐到 16 字节。全收集、归约后分散、广播和归约到指定参与者的普通环形循环是每次推进 chunkCount，末块直接裁短，不按参与者数重新均分。
+
+[Ring 五种操作的四卡逐跳地址](02-ring.md#rank-addresses) 使用另一组小数组，适合逐个核对 `rankDest` 与全局 rank 槽位。[三种 Ring 协议的 FIFO 发送长度](08-ring-protocols.md) 使用 4,194,303 个 FP32 元素，给出 flag 和 warp 装填的完整推导。
+
+源码：[AllReduce](../../src/device/all_reduce.h#L14-L81)、[AllGather](../../src/device/all_gather.h#L14-L112)、[ReduceScatter](../../src/device/reduce_scatter.h#L14-L77)、[Broadcast](../../src/device/broadcast.h#L14-L85)、[Reduce](../../src/device/reduce.h#L14-L74)。
+
+### 4.4 树形算法（Tree）：全归约的三种协议
+
+通道仍先由主机切成连续区间。不同于环形全归约，树形算法每次循环只处理一个数据块，而不是按参与者数排成一组块。所有树节点处理同一地址范围；叶节点向父节点发送，中间节点归约本地与孩子的贡献，根得到最终结果并沿树下发。
+
+设备循环：elemOffset 每次加 chunkCount；offset = gridOffset + elemOffset；nelem = min(chunkCount, channelCount − elemOffset)。chunkCount 是名义块长，channelCount 是本通道有效元素数，nelem 是本次实际元素数。
+
+仍用本章 Ring/Simple 算例的输入；树形 128 字节行低延迟协议额外假设两个服务器，每服务器两个参与者，未使用调优插件：
+
+|计算量|普通协议|低延迟协议|128 字节行低延迟协议|
+|---|---:|---:|---:|
+|Host chunkSize / loopSize（字节，nChannels 参数为 1）|524,288|32,768|71,040|
+|Device chunkCount（元素）|131,072|8,192|17,760|
+|通信通道 0 循环次数|17|257|119|
+|通信通道 1 循环次数|16|257|119|
+|通信通道 0 最后数据块的有效元素|4,096|2,048|5,568|
+|通信通道 1 最后数据块的有效元素|130,476|1,452|876|
+
+128 字节行低延迟协议的候选块长从 576,000 字节开始。Host 对每个通道传入实际字节数，服务器数为 2，每服务器参与者数为 2；按 calcCollChunking 中的门槛依次减半为 288,000、144,000、72,000 字节，再向下对齐 1,920 字节编码粒度得到 71,040 字节。此版普通树形协议不应直接套用 2.12.12 的树深缩块公式。
+
+源码：[树形设备循环](../../src/device/all_reduce.h#L86-L228)、[块大小调整](../../src/enqueue/enqueue.cc#L2399-L2442)。完整双树和线程分组见[树形全归约专题](07-tree-allreduce.md)。
+
+### 4.5 集合网络直连算法（CollNetDirect）：三种操作，仅普通协议
+
+全归约使用 work->collnet.count（用户元素数）与 work->collnet.chunkCount（块元素数），不是普通连续区间的三个 count 字段。一个全局循环覆盖：通道数量 × 集合网络头参与者数量 × 名义块元素数。
+
+以两个通信通道、三个头参与者、每块 4 个元素为例，第一轮共 24 个元素：
+
+|通信通道与头参与者|普通网络缓冲地址范围|已注册网络用户缓冲地址范围|
+|---|---|---|
+|通信通道 0，头参与者 0|[0,4)|[0,4)|
+|通信通道 0，头参与者 1|[4,8)|[8,12)|
+|通信通道 0，头参与者 2|[8,12)|[16,20)|
+|通信通道 1，头参与者 0|[12,16)|[4,8)|
+|通信通道 1，头参与者 1|[16,20)|[12,16)|
+|通信通道 1，头参与者 2|[20,24)|[20,24)|
+
+bid 是当前通道相对编号；headRank 是集合网络头参与者编号；nHeads 是头参与者数量；nChannels 是本任务通道数量。线程分组、普通与注册布局图见 [CollNetDirect 地址专题](12-special-algorithms.md#collnet-direct-layout)。普通地址为 gridOffset + (bid × nHeads + headRank) × chunkSize；网络注册分支为 gridOffset + (bid + headRank × nChannels) × chunkSize（限定相应归约线程组）。尾块裁到用户数据边界。
+
+全收集与归约后分散不是这个全归约地址公式：它们先在同一网络轨道（rail，同一组跨节点对应头参与者）内按通道划分连续范围，再把跨越服务器段的区间拆开。railGridOffset 是轨道循环起点，part 是相对通道编号，countPerRank 是单参与者段长度。轨道块起点 = railGridOffset + part × chunkSize，终点裁到 nNodes × countPerRank；随后通过 denseToUserRank[node × nRails + rail] 查全局用户参与者编号，映射为 rank × countPerRank + 段内偏移。全收集映射到输出，归约后分散从输入读取。
+
+例如两服务器、每服务器两个轨道、每参与者段 4 个元素，固定轨道 1，假设映射顺序为参与者 0、1、2、3。轨道内区间 [3,6) 跨服务器边界：服务器 0 的段内 [3,4) 映射到用户段 1 的 [7,8)，服务器 1 的段内 [0,2) 映射到用户段 3 的 [12,14)。全收集内部可按字节执行；这里的数字只示范等长逻辑段映射。
+
+主机按通信通道数、头参与者数、拓扑深度及消息规模缩小候选数据块，门槛分别涉及 131,072、65,536、32,768 字节，最后按协议编码粒度对齐。实际块大小必须提供具体拓扑参数。
+
+源码：[Host 块长](../../src/enqueue/enqueue.cc#L2341-L2356)、[全归约](../../src/device/all_reduce.h#L248-L385)、[全收集](../../src/device/all_gather.h#L502-L673)、[归约后分散](../../src/device/reduce_scatter.h#L444-L601)。
+
+### 4.6 集合网络链式算法（CollNetChain）：全归约，仅普通协议
+
+使用集合网络专用工作项中的总元素数和块长。每轮覆盖通道数量 × 块元素数，当前通道的地址 = gridOffset + bid × chunkSize。bid 是相对通道编号。机内通过链的上游、下游连接逐级归约及分发，头参与者与集合网络连接。
+
+例如两个通道、每块 4 元素、总计 19 元素：第一轮通道 0 处理 [0,4)，通道 1 处理 [4,8)；第二轮分别处理 [8,12)、[12,16)；第三轮分别处理 [16,19)、空区间。此处没有额外乘头参与者数。实际 Host 候选块长先限制到 256 KiB，再按链深和消息规模减半。
+
+源码：[Host 块长](../../src/enqueue/enqueue.cc#L2356-L2367)、[设备循环](../../src/device/all_reduce.h#L638-L758)。
+
+### 4.7 NVLink 交换机集合通信算法（NVLS）：三种操作，仅普通协议
+
+NVLS 使用支持集合通信的 NVLink 交换机及多播内存机制。通信头参与者负责不同数据范围；注册状态会改变 GPU 是否需要显式分发与收集数据。
+
+单服务器全归约：先解码连续通道区间，然后每轮处理 nHeads × chunkSize 个元素，头参与者的起点 = gridOffset + elemOffset + headRank × chunkSize；尾圈对齐参数为 16,384 字节。多服务器全归约则使用集合网络专用工作项，循环跨度 = nChannels × nHeads × chunkSize；普通布局按通道再按头参与者排列，同时满足本地与网络注册条件时切换为按头参与者再按通道排列。
+
+全收集与归约后分散：单服务器走连续通道区间及多播原语；多服务器沿网络轨道范围切分，再根据服务器编号与轨道编号还原用户段（参见本节前面的 CollNetDirect 轨道例子）。不能按全归约的头参与者乘块长公式直接计算全部用户地址。
+
+主机候选块受到 nvlsChunkSize、服务器数、带宽模型、并行操作数和注册状态约束。普通分支可能降至 65,536、32,768、16,384 字节；符合 NVLS 缓冲注册的全收集与归约后分散使用普通协议的单步缓冲容量作为候选块长。
+
+源码：[Host 块长](../../src/enqueue/enqueue.cc#L2367-L2389)、[全归约](../../src/device/all_reduce.h#L390-L524)、[全收集](../../src/device/all_gather.h#L274-L500)、[归约后分散](../../src/device/reduce_scatter.h#L233-L442)。
+
+### 4.8 NVLink 交换机与树形结合算法（NVLSTree）：全归约，仅普通协议
+
+先在通道连续区间内按头参与者分块，服务器之间再按树的父子关系通信。每圈跨度 = nHeads × chunkCount；头参与者块地址 = gridOffset + elemOffset + headRank × chunkCount；尾圈对齐参数为 16 字节，与单服务器 NVLS 的 16,384 字节不同。
+
+例如通道范围 [64,80)，两个头参与者、每块 4 个元素：第一轮头参与者 0 为 [64,68)，头参与者 1 为 [68,72)；第二轮分别是 [72,76)、[76,80)。相同头参与者的数据沿树归约与下发。真正可用的块大小受到 nvlsChunkSize、nvlsTreeMaxChunkSize、消息规模及特定架构条件约束。
+
+源码：[Host 块长](../../src/enqueue/enqueue.cc#L2389-L2400)、[设备线程角色与循环](../../src/device/all_reduce.h#L527-L635)。
+
+### 4.9 并行聚合树算法（PAT，Parallel Aggregated Trees）：两种操作，仅普通协议
+
+全收集与归约后分散先确定连续通道区间，随后不再用固定环位置决定每一步，而由专门的调度生成器 PatAGAlgorithm（全收集）或 PatRSAlgorithm（归约后分散）生成 ncclPatStep 描述符。recvDim 和 sendDim 是接收与发送方向的通信维度；inpIx 和 outIx 是输入与输出下标；postRecv 和 postSend 指定何时发布进度。
+
+例：四个服务器、每服务器一个参与者，每段 4 个元素，参与者 2 处理段内下标 1。全收集的若干有效接收步骤写到输出下标 13 和 5，分别对应参与者 3 和 1 的贡献；归约后分散的最终短输出下标仍是 1。完整五步轨迹见 [PAT 步骤专题](12-special-algorithms.md#pat-step-trace)。每服务器多个参与者时，跨服务器生成器改用服务器编号，段距为 count × localRanks（每服务器参与者数），并与本地 NVLS 阶段配合。
+
+主机全收集的候选块在 chunkSize × nChannels × 32 > nBytes 且 chunkSize > 65,536 时减半；归约后分散将 32 换为 16。多参与者/服务器分支还会限制到 NVLS 单槽容量。
+
+源码：[Host 调整](../../src/enqueue/enqueue.cc#L2408-L2439)、[全收集](../../src/device/all_gather.h#L117-L272)、[归约后分散](../../src/device/reduce_scatter.h#L82-L231)、[步骤生成器](../../src/include/collectives.h#L372)。
+
+<a id="other-paths"></a>
+
+## 5. 特殊执行路径
+
+|路径|协议与切分方式|源码入口|
+|---|---|---|
+|批量广播（内部名称 AllGatherV）|满足条件的普通广播被转成 ncclTaskBcast；内部按字节保存每项的长度与根参与者。环形设备实现支持三个协议，普通协议每块一片一步。每项的 bytes_done 是已处理字节数，delta = min(剩余 bytes, chunkSize)，完成后更新两者。它不是常规全收集的同长度贡献段算法。|[任务分流](../../src/enqueue/enqueue.cc#L2845-L2883)、[批量设备函数](../../src/device/all_gather_v.h#L24-L104)|
+|点对点 Send / Recv|普通协议或低延迟协议，按发送/接收方向分别切消息；按 4096 字节对齐划分通道区间，再按设备块大小循环；同参与者配对可本地复制。|[设备切分](../../src/device/sendrecv.h#L17-L85)、[协议分派](../../src/device/sendrecv.h#L155-L175)|
+|全交换 AlltoAll|常规路径先按目标参与者拆成发送与接收任务；每个对端段 count × 类型字节数，再套点对点切分。另有强制对称低延迟全交换内核。|[任务展开](../../src/enqueue/enqueue.cc#L3494-L3525)|
+|收集到根 Gather|每个参与者发送本地段，根按参与者编号接收并拼接；再套点对点切分。|[任务展开](../../src/enqueue/enqueue.cc#L3526-L3538)|
+|从根分散 Scatter|根按参与者编号切输入段，逐对端发送；各参与者接收本地段，再套点对点切分。|[任务展开](../../src/enqueue/enqueue.cc#L3539-L3551)|
+|对称内存通信内核及通用设备内核|算法注册表另列对称全归约 5 个、全收集 7 个、归约后分散 6 个，以及通用环形/树形和对称全交换等候选。它们不是本章 28 种常规组合的简单别名，数据分配与访问路径需要独立分析。|[算法注册表](../../src/config/algorithm_registry.cc#L54-L98)、[模型表](../../src/tuning/cost_model.cc#L272-L312)|
+|复制引擎集合通信|满足能力、窗口注册、策略和规模等条件时可进入复制引擎路径。按窗口偏移和目标 rank 槽位写入。[四卡复制引擎 AllGather 与分层传输](15-copy-engine-allgather.md)。|[任务分流](../../src/enqueue/enqueue.cc#L3442-L3469)、[全收集特化](../../src/enqueue/enqueue.cc#L3552-L3563)|
+|单边 RMA 与设备侧 GIN|RMA 按窗口内偏移、目标 peer、signal 和 context 描述访问。GIN 从设备侧接口按网络后端、设备通信器及连接上下文推进。|[RMA 与 GIN 源码入口](12-special-algorithms.md#rma-gin-paths)|
+
+逐个追踪对端分段、4 KiB 对齐和 10,000 字节算例见 [P2P 与 AlltoAll](04-transport.md#peer-partition)。
+
+<a id="version-comparison"></a>
+
+## 6. 2.12.12 与 2.32.6 数据切分对照
 
 |比较点|2.12.12（参考章节）|2.32.6（本章普通 CBD 路径）|
 |---|---|---|
@@ -309,8 +492,8 @@ LL 的有效数据只占行的一半；LL128 每个 128 字节 行有 120 字节
 
 **结论：** 新旧版的 Ring ReduceScatter + AllGather 通信思想仍在；变化最大的是 Host 与 Device 之间对用户数组区间的描述方式、每通道独立循环、尾块对齐以及任务打包。分析新版不能从旧版的全局 gridOffset、bid 或 lastChunkSize 推导地址。
 
-## 6. 检查与限制
+### 源码和算例核验范围
 
-本章逐式核对当前分支的 channel.cc、enqueue.cc、device.h、all_reduce.h、coll_sizes.h、prims_simple.h、NET 与 IB 切分源文件；同输入下的三种 Ring 协议的 channel 边界、尾圈和步数经独立整数计算复核。没有在真实 GPU/IB 上运行，没有把理论步数当成实测请求数或带宽。现有离线 reader 与源码注释索引仍用于原章节，本章新增在线 Markdown 与 SVG，不代表离线索引已经重新生成。
+28 种常规组合由设备函数生成器、算法注册表及常规模型表交叉核对。统一 4,197,804 元素的算例覆盖 Ring 和 Tree 的三种协议。CollNet、NVLS、NVLSTree 与 PAT 使用各自标明拓扑、注册状态或块长的算例。对称内存只列相关内核入口，复制引擎另有完整的 [AllGather 专题](15-copy-engine-allgather.md)。
 
-已有 CPU 复现入口见 [06-verification](06-verification.md)；本次独立算术复核与既有程序的完整运行是两件事。
+符号定义、源文件行号和 CPU 测例入口见 [离线阅读与核验](06-verification.md)。CPU 桩可核对数组区间和调用次序。实际 GPU 内存序、RDMA 可见性和吞吐量需要硬件验证。
