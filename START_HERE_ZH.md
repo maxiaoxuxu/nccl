@@ -1,6 +1,6 @@
 # NCCL 2.32.6 中文源码分析
 
-第一次阅读，从[数据切分的五个层次](docs/zh_CN/01-data-layout.md)开始，再看[用同一份输入从 Host 追到 GPU、Proxy 和 RDMA](docs/zh_CN/13-host-device-data-split.md)。主章还包含 [28 种常规算法与协议组合](docs/zh_CN/13-host-device-data-split.md#algorithm-protocol-matrix)以及 [2.12.12 与 2.32.6 的公式对照](docs/zh_CN/13-host-device-data-split.md#version-comparison)。
+第一次阅读，从[数据切分的五个层次](docs/zh_CN/01-data-layout.md)开始，再看[用同一份输入从 Host 追到 GPU、Proxy 和 RDMA](docs/zh_CN/13-host-device-data-split.md)。主章按 Host 划分区间、提交 work、GPU 切分和 Proxy 推进的顺序展开，并列出 [28 种常规算法与协议组合](docs/zh_CN/13-host-device-data-split.md#algorithm-protocol-matrix)以及 [2.12.12 与 2.32.6 的公式对照](docs/zh_CN/13-host-device-data-split.md#version-comparison)。
 
 |想弄清的问题|阅读入口|
 |---|---|

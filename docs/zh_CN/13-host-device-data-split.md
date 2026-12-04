@@ -1,11 +1,11 @@
 # NCCL 2.32.6 数据切分：Host 提交、GPU 执行、Proxy 与 RDMA
 
-四个 rank 各输入 4,197,804 个 FP32 元素。先从同一块数据追到 GPU 原语和 RDMA 请求，再换算法或协议，观察哪一级计算发生变化。输入沿用 [2.12.12 数据分片图解](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/codex/nccl-2.12.12-full-source-walkthrough/docs/zh_CN/14_Host代理_GPU数据传输与分片.md)，可逐项比较两个版本。[本分支版本定义](../../makefiles/version.mk#L9-L13)
+四个 rank 各输入 4,197,804 个 FP32 元素。先看 Host 怎样划定通道区间并提交 work，再跟随 GPU 按通道切出 loop、chunk 和 slice，最后追到 Proxy 的一次 RDMA 请求。随后用同一份输入比较不同算法和协议。输入沿用 [2.12.12 数据分片图解](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/codex/nccl-2.12.12-full-source-walkthrough/docs/zh_CN/14_Host代理_GPU数据传输与分片.md)，可逐项比较两个版本。[本分支版本定义](../../makefiles/version.mk#L9-L13)
 
 |读到哪里|能查到什么|
 |---|---|
 |[1. 概念与变量](#terms)|`chunkSize`、`chunkCount`、`loopSize`、`loopCount`、`sliceSize` 在哪个函数出现，用什么单位|
-|[2. Ring/Simple 全链路](#ring-simple-walkthrough)|从通道区间、尾圈、数据片，到 [Host 提交](#host-submit)、[FIFO、Proxy 请求和 QP](#gpu-proxy-rdma)|
+|[2. Ring/Simple 全链路](#ring-simple-walkthrough)|从通道区间和基准 chunk，到 [Host 提交](#host-submit)、[GPU 尾圈与数据片](#device-chunks)、[FIFO、Proxy 请求和 QP](#gpu-proxy-rdma)|
 |[3. 算法和协议支持矩阵](#algorithm-protocol-matrix)|五种操作、七种算法、三种协议，共 28 种常规组合|
 |[4. 三种协议与七种算法的切分公式](#protocol-layout)|[Simple、LL、LL128](#protocol-capacity) · [Ring](#ring-data-layout) · [Tree](#tree-data-layout) · [CollNetDirect](#collnet-direct-data-layout) · [CollNetChain](#collnet-chain-data-layout) · [NVLS](#nvls-data-layout) · [NVLSTree](#nvls-tree-data-layout) · [PAT](#pat-data-layout)|
 |[5. 特殊路径](#other-paths)|批量广播、P2P、AlltoAll、Gather、Scatter、对称内核、复制引擎和单边通信|
@@ -76,7 +76,7 @@
 
 ## 2. Ring/Simple 全链路：从用户数组追到一次 RDMA 请求
 
-固定 4 个通信参与者、每 rank 的输入为 4,197,804 个 32 位浮点数（16,791,216 字节），环形算法（Ring）+ 普通协议（Simple），2 条工作 channel，单个任务从 通信通道 0 开始且无历史负载，普通 CBD 与专用 NET FIFO；协议缓冲 4 MiB（每 MiB 为 1,048,576 字节），无 tuner 修改 chunk，环顺序 0→1→2→3→0。以上为便于版本对照的算例条件，不代表所有机器实际选择。各地址使用半开区间，单位未标注时为 32 位浮点数 元素。
+固定 4 个通信参与者、每 rank 的输入为 4,197,804 个 32 位浮点数（16,791,216 字节），环形算法（Ring）+ 普通协议（Simple），2 条工作 channel，单个任务从 channel 0 开始且无历史负载，普通 CBD 与专用 NET FIFO；协议缓冲 4 MiB（每 MiB 为 1,048,576 字节），无 tuner 修改 chunk，环顺序 0→1→2→3→0。以上为便于版本对照的算例条件，不代表所有机器实际选择。各地址使用半开区间，单位未标注时为 FP32 元素。
 
 ![用户数组、CBD 连续区间、channel 内 loop、尾圈 chunk、slice 及连接槽位](figures/data-layout-legacy-count.svg)
 
@@ -92,6 +92,8 @@
 |NET 请求和 QP|size、sendOffsets、weights、qpsPerDev|网络插件的本次请求如何再按字节分段|
 
 原始数组加上 channel、loop、chunk、slice 是五层用户数据视角；step 是连接进度，不是独立的等长用户数据分区。cell/grain 分别是 Host 分配与编码单位；网络请求内部还可能继续按 QP 切分。
+
+<a id="host-layout"></a>
 
 ### 2.1 Host：先求两个 channel 的连续区间
 
@@ -112,6 +114,8 @@
 
 这里 通信通道 0 有 513 个 cell，通信通道 1 剩 512 个 cell，再从 通信通道 1 扣除 596 个填充元素。注意不能按 count/2 直接平分，也不能把旧版的 bid 乘以每圈跨度当成新版通道起点。
 
+<a id="host-chunk"></a>
+
 ### 2.2 Host：再算每个区间的基准 chunk
 
 [calcCollChunking](../../src/enqueue/enqueue.cc#L2294-L2343) · [容量换算](../../src/include/coll_sizes.h#L103-L133) · [按 grain 对齐及 Proxy 步数](../../src/enqueue/enqueue.cc#L2440-L2494)
@@ -125,14 +129,38 @@
 |chunkSize|有效数据 B/chunk|2,097,152|
 |grainSize|有效数据 B/grain|512|
 |chunkGrainsLo、chunkGrainsHi|grain 个数|4,096|
-|chunkCount|GPU 32 位浮点数 元素/chunk|524,288|
-|loopCount|GPU 32 位浮点数 元素/满圈/通道|2,097,152|
 
-Host 对 首通道、末通道 分别以 nChannels=1 调用 calcCollChunking；传入的 nBytes 为该段的实际用户字节数（这里不是调度负载）。设备用 ncclCollCbdPart 解码当前通道的区间及基准 chunkCount。
+Host 对首末两个通道分别以 `nChannels = 1` 调用 `calcCollChunking`。本例的 `nBytes` 分别是实际用户数据量 8,404,992 B 和 8,386,224 B。得到 `chunkSize` 后，Host 按 `chunkSize / grainSize` 写入 `chunkGrainsLo`、`chunkGrainsHi`，每段都是 4,096 个 grain。
 
-### 2.3 GPU：通信通道 0 有两圈，通信通道 1 只有一圈
+<a id="host-submit"></a>
+<a id="25-host-提交给-device-的指针区间和工作描述符"></a>
+
+### 2.3 Host：打包 work 并提交 GPU kernel
+
+![Host 提交的工作描述符与 Proxy 在连接缓冲处会合](figures/data-split-submission.svg)
+
+Host 将用户缓冲区指针和前两节算出的区间写进 work。随后 `finishPlan` 把 batch 排进 `kernelArgs`，`uploadWork` 写入 work 并调整 batch 的 `offsetBase`，`ncclLaunchKernel` 提交 GPU 执行。发送缓冲由设备原语按指针和偏移读取。这里上传的是工作描述符，数据搬运发生在后面的原语阶段。
+
+|交接对象|Host 写入的信息|Device 或 Proxy 从哪里取|
+|---|---|---|
+|`ncclDevWorkColl`|`sendbuff`、`recvbuff`、归约参数，以及 `channelLo = 0`、`channelHi = 1`|设备原语使用本 rank 的缓冲区指针。首末通道编号限定 work 的执行范围|
+|`ncclDevWorkColl.cbd`|`countLo = 2,101,248`、`countMid = 0`、`countHi = 2,096,556`，以及 `chunkGrainsLo = chunkGrainsHi = 4,096`|`ncclCollCbdPart` 按当前 `channelId` 解出元素起点、长度和基准块长|
+|`ncclDevWorkBatch`|将 `devFuncId` 写入 `funcId`，以 `offsetBase` 和 `offsetBitset` 定位 work|`loadWorkBatchToShmem` 载入 work，设备按 `funcId` 分派到 Ring/Simple|
+|`ncclKernelPlan`、`ncclDevKernelArgs`|`channelMask` 同时用于构造参数与计算 grid，`plan->threadPerBlock` 设置 block 大小|`grid.x` 是位图中置位数，本例为 2。设备把 `blockIdx.x` 对应到第几个置位，得到实际 `channelId`|
+|`ncclProxyOp`|`channelId`、`channelSize`、`loopOffset`、`nsteps`|Host 为需要 CPU Proxy 的 transport 保留对应通道的推进信息，具体字节与步数在后面的收发算例核对|
+
+同一份 work 可以被多个 channel 的 batch 引用。参数区能容纳 work 时，`Args` 直接内嵌描述符。普通计划使用 `Fifo` 时，Host 写 `workFifoBuf`，GPU 从 `workFifoBufDev` 读取。持久计划使用 `Persistent` 时，work 写入专用设备存储。后文的连接 FIFO 用于收发数据及记录进度，和这里的 work FIFO 各有独立的地址与计数。
+
+[写入用户指针](../../src/enqueue/enqueue.cc#L600-L608) · [构造 batch](../../src/enqueue/enqueue.cc#L214-L237) · [finishPlan](../../src/enqueue/enqueue.cc#L245-L283) · [uploadWork](../../src/enqueue/enqueue.cc#L1403-L1478) · [上传到启动的调用顺序](../../src/group.cc#L469-L483) · [设备入口](../../src/device/common.h#L430-L495) · [Graph 计划的生命周期](04-transport.md#plan-lifetime)
+
+<a id="device-chunks"></a>
+<a id="23-gpu通信通道-0-有两圈通信通道-1-只有一圈"></a>
+
+### 2.4 GPU：解码通道区间，再计算 loop 和 chunk
 
 [解码 CBD](../../src/include/device.h#L313-L336) · [runRing](../../src/device/all_reduce.h#L14-L81) · [尾圈 16 字节 对齐](../../src/include/coll_sizes.h#L135-L142)
+
+GPU 通过 `ncclCollCbdPart` 还原本通道的 `gridOffset`、`channelCount` 和初始 `chunkCount`。本例每个通道的初始 `chunkCount = 4,096 × (512 / 4) = 524,288` 个元素，`loopCount = 4 × 524,288 = 2,097,152` 个元素。两个通道分别在自己的区间内推进。
 
 ```text
 gridOffset = 当前 channel 在整段用户数组的元素起点
@@ -161,7 +189,10 @@ nelem       = min(chunkCount, remCount − chunkOffset)
 
 通信通道 1 数据块 3 的步长为 524,140，而实际长度只有 524,136，末端裁掉 4 个元素。通信通道 0 尾圈四块正好 1,024 个元素。尾圈重算的是局部 chunkCount，外层 loopCount 保持最初算出的步幅。若候选块超出剩余范围，原语将负 nelem 钳为 0。
 
-### 2.4 GPU：chunk 内再切 slice
+<a id="device-slices"></a>
+<a id="24-gpuchunk-内再切-slice"></a>
+
+### 2.5 GPU：在 chunk 内再切 slice
 
 [Simple 原语的模板参数](../../src/device/all_reduce.h#L228-L236) · [genericOp](../../src/device/prims_simple.h#L179-L304)
 
@@ -180,26 +211,6 @@ sliceSize = max(ceil(nelem / (16 × SlicePerChunk)) × 16,
 |通信通道 1 唯一一圈 数据块 3|524,136|262,080|262,080 / 1,048,320|262,056 / 1,048,224|
 
 每片推进 2 step，空片也保留协议进度。通信通道 1 数据块 3 第二片的用户起点为 3,673,668 + 262,080 = 3,935,748。所有地址是用户数组元素下标，乘 4 才是相对字节偏移。
-
-<a id="host-submit"></a>
-
-### 2.5 Host 提交给 Device 的指针、区间和工作描述符
-
-![Host 提交的工作描述符与 Proxy 在连接缓冲处会合](figures/data-split-submission.svg)
-
-[API](../../src/collectives.cc#L192) · [计划构造](../../src/enqueue/enqueue.cc#L658) · [finishPlan](../../src/enqueue/enqueue.cc#L254-L264) · [uploadWork](../../src/enqueue/enqueue.cc#L1403-L1478) · [launch](../../src/enqueue/enqueue.cc#L1947-L1965) · [设备入口](../../src/device/common.h#L430-L495)
-
-|Host 产生的信息|交接对象|Device / Proxy 如何使用|
-|---|---|---|
-|sendbuff、recvbuff、归约参数|ncclDevWorkColl|GPU 原语直接根据指针和元素 offset 访问用户缓冲|
-|channelLo、channelHi（首末通道编号）|ncclDevWorkColl 的通道字段|确定 work 覆盖的通道范围|
-|countLo、countMid、countHi（首、中间、末通道元素数）|ncclDevWorkColl.cbd|ncclCollCbdPart 根据当前通道解出元素起点和长度|
-|chunkSize / grainSize|chunkGrainsLo、chunkGrainsMid、chunkGrainsHi（首、中间、末通道块长编码）|乘 grainSize/sizeof(T) 还原为元素数|
-|devFuncId、work offset|ncclDevWorkBatch|loadWorkBatchToShmem 取 work，按 funcId 分派|
-|channelMask、threadPerBlock|ncclKernelPlan / ncclDevKernelArgs|CUDA grid 及 block；block 编号对应位图第几个置位|
-|每通道字节区间、步骤|ncclProxyOp|仅为需要代理的 transport 安排连接推进|
-
-新版同一份 work 可以被多个 channel 的 batch 引用，存储分三路：参数区能容纳时用 Args；普通 FIFO 路径使用 workFifoBuf/workFifoBufDev；持久计划可用 Persistent 专用设备存储。三者是**工作描述符**的存放路径，不是通信 payload 的连接 FIFO。旧版每通道 workFifo 与 bid 的叙述不能直接迁移。对象交接见 [初始化与 kernel 执行](03-execution.md)，Graph 与释放见 [传输、完成与回收](04-transport.md#plan-lifetime)。
 
 <a id="gpu-proxy-rdma"></a>
 

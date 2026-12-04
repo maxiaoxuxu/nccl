@@ -3,7 +3,7 @@
 |建议顺序|要解决的问题|章节|
 |---|---|---|
 |1. 数据布局|一份输入切几层？`countLo`、`countMid`、`countHi` 如何形成区间？|[数据切分入门，含多通道与空尾块算例](01-data-layout.md)|
-|2. 端到端算例|Host 如何把指针和长度交给 GPU？尾圈、slice、FIFO 与 RDMA 怎么对应？|[数据切分主章，含三协议对照、28 种组合与旧版对照](13-host-device-data-split.md)|
+|2. 端到端算例|Host 怎样划分通道并提交 work？GPU 如何处理尾圈和 slice？Proxy 如何提交 RDMA 请求？|[数据切分主章，含三协议对照、28 种组合与旧版对照](13-host-device-data-split.md)|
 |3. 初始化和选型|通信器怎样建环、建树、放置 work？拓扑和消息大小如何影响算法、协议与通道数？|[初始化到 kernel](03-execution.md) · [通道与调优](09-tuning.md)|
 |4. Ring 与 Tree|全局 rank 和环位置怎么影响地址？三协议怎样装填最后一块？Tree 的父子关系怎样决定上下行？|[五种 Ring 的逐跳地址](02-ring.md) · [Ring 三协议](08-ring-protocols.md) · [Tree AllReduce](07-tree-allreduce.md)|
 |5. 其他算法与执行路径|注册如何改变 CollNet、NVLS 的寻址？PAT 一步读写哪里？复制引擎如何完成 AllGather？|[CollNet、NVLS 的数据切分](13-host-device-data-split.md#collnet-direct-data-layout) · [PAT 逐步轨迹与 RMA、GIN](12-special-algorithms.md) · [复制引擎 AllGather](15-copy-engine-allgather.md)|

@@ -8,7 +8,7 @@
 
 ## 用户数组到 Ring chunk
 
-先用[协议缓冲、装填比例与步数总表](13-host-device-data-split.md#protocol-capacity)求 Host 块长，再看本例怎样编码并推进。
+Host 先算通道范围，再按[协议缓冲、装填比例与步数](13-host-device-data-split.md#protocol-capacity)求块长并编码。下表列出 channel 1 的基准值，随后用 GPU 的实际尾圈重算。
 
 |Host 或 Device 的中间量|Simple|LL|LL128|
 |---|---:|---:|---:|
@@ -16,9 +16,9 @@
 |`chunkCount`（每个名义 chunk 的 FP32 数）|524,288|8,192|144,000|
 |`loopCount = 4 × chunkCount`（本通道每满圈的 FP32 数）|2,097,152|32,768|576,000|
 
-1. **从缓冲到容量。** Simple 的一个 chunk 跨 4 step。LL 默认缓冲为 8 行/线程 × 512 线程 × 8 step × 16 B，一半存有效数据。LL128 默认缓冲为 120 个 64 位字/线程 × 640 线程 × 8 step × 8 B，每 16 个字有 15 个可存数据。这里的线程数是默认缓冲的尺寸参数，实际 work 的线程数另由调优选择。[初始化公式](../../src/init.cc#L1008) · [LL 行数](../../src/include/nccl_device/impl/ll__types.h#L29) · [LL 线程上限](../../src/include/device.h#L87) · [LL128 常量](../../src/include/nccl_device/impl/ll128__types.h#L13) · [步数与载荷计算](../../src/include/coll_sizes.h#L103)
-2. **从 Host 到 Device。** Host 按 `grainSize` 向下对齐，再把每段的 chunk 编成 grain 数。设备用 `grain 数 × (grainSize / sizeof(T))` 解出 `chunkCount`。LL 的 16 B grain 按**用户数据**计，填满这个 grain 需要两条 16 B 的 LL FIFO 行。[Host 对齐](../../src/enqueue/enqueue.cc#L2442) · [写入 work](../../src/enqueue/enqueue.cc#L790) · [设备解码](../../src/include/device.h#L304)
-3. **通道边界也要重算。** LL 将 AllReduce 的调度流量权重由 2 乘 4 得到 8，Host 分配 cell 由 16,384 B 降至 4,096 B。在本例中，Simple 和 LL128 共 1,024 个 cell，LL 共 4,096 个 cell。两条空通道平分完整 cell，最后扣掉 1 个 FP32，三者算出的 channel 1 恰好都是 **[2,097,152, 4,194,303)**。在混合任务或已有历史负载的情况下，要重新跑布局函数。[任务权重](../../src/enqueue/enqueue.cc#L552) · [布局入口](../../src/enqueue/enqueue.cc#L755) · [按 cell 分段并扣填充](../../src/channel.cc#L34)
+1. **Host 分出通道区间。** LL 将 AllReduce 的调度流量权重由 2 乘 4 得到 8，Host 分配 cell 由 16,384 B 降至 4,096 B。在本例中，Simple 和 LL128 共 1,024 个 cell，LL 共 4,096 个 cell。两条空通道平分完整 cell，最后扣掉 1 个 FP32，三者算出的 channel 1 恰好都是 **[2,097,152, 4,194,303)**。在混合任务或已有历史负载的情况下，要重新跑布局函数。[任务权重](../../src/enqueue/enqueue.cc#L552) · [布局入口](../../src/enqueue/enqueue.cc#L755) · [按 cell 分段并扣填充](../../src/channel.cc#L34)
+2. **Host 计算基准块长。** Simple 的一个 chunk 跨 4 step。LL 默认缓冲为 8 行/线程 × 512 线程 × 8 step × 16 B，一半存有效数据。LL128 默认缓冲为 120 个 64 位字/线程 × 640 线程 × 8 step × 8 B，每 16 个字有 15 个可存数据。这里的线程数是默认缓冲的尺寸参数，实际 work 的线程数另由调优选择。[初始化公式](../../src/init.cc#L1008) · [LL 行数](../../src/include/nccl_device/impl/ll__types.h#L29) · [LL 线程上限](../../src/include/device.h#L87) · [LL128 常量](../../src/include/nccl_device/impl/ll128__types.h#L13) · [步数与载荷计算](../../src/include/coll_sizes.h#L103)
+3. **GPU 读取 work。** 编码和提交见[主章的工作描述符](13-host-device-data-split.md#host-submit)。LL 的 16 B grain 按用户数据计，填满一个 grain 需要两条 16 B 的 LL FIFO 行。[解码 grain](../../src/include/device.h#L304)
 
 ## 顺着 i 找到尾圈 `chunk = 3` 的有效区间
 

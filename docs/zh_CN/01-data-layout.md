@@ -38,6 +38,7 @@
 |channel 配额|每通道预算对齐到 16 B；一个 cell 含 16,384 B 数据、32,768 B 负载|16,777,216 B 负载/通道；共 1,024 cells，各分 512|
 |去填充|每 cell 有 4,096 个 FP32，最后少 1 个 FP32|通道 0 为 `[0, 2097152)`，通道 1 为 `[2097152, 4194303)`|
 |Host chunk|4 MiB / 8 = 524,288 B/step；每 chunk 4 steps|2,097,152 B/chunk；Simple grain 为 512 B，故写入 4,096 grains|
+|Host 提交|将每段元素数和 4,096 个 grain 写入 `ncclDevWorkColl.cbd`，把 work 随 plan 提交|GPU 按当前 `channelId` 解码。参见 [Host 提交的对象和字段](13-host-device-data-split.md#host-submit)|
 |Device chunk/loop|4,096 × (512/4)；再乘 4 ranks|524,288 元素/chunk；2,097,152 元素/满圈|
 |通道 1 的尾圈|2,097,151 除 4 向上取整，按 16 B 即 4 个 FP32 对齐|块步长仍为 524,288，`chunk = 3` 只剩 524,287 个元素|
 |通道 1 的 `chunk = 3`|起点 `2,097,152 + 0 + 3 × 524,288`|元素区间 `[3670016,4194303)`；字节区间 `[14680064,16777212)`|
@@ -66,19 +67,11 @@
 
 ## 容易混用的变量
 
-|变量|单位与作用域|赋给谁／怎么用|
-|---|---|---|
-|`count`、`datatype`、`elementSize`|API 元素数、类型、B/元素|AllReduce 保留归约类型；普通任务中的 AllGather、Broadcast 会转成 int8 并相应放大 count|
-|`nRanks`、`rank`、`ringIx`、`userRanks[]`|组规模、全局编号、环坐标、环位置到全局编号的表|`setupChannel` 计算以全局 rank 0 为起点的 index，并把 userRanks 旋转到本地 rank 开头|
-|`kind`、`nMaxChannels`、`trafficBytes`|任务类别、通道上限、估算流量 B|调度器先按 CollNet/NVLS 类别汇总，再按该类预算求 trafficPerChannel|
-|`channelId`、`channelLo/Hi`、`channelMask`|通道编号、闭区间、计划位图|GPU 将 blockIdx.x 对应到位图中第几个置位，实际通道编号可不同于 block 编号|
-|`countLo/Mid/Hi`、`gridOffset`、`channelCount`|内部 T 元素|Host 三种段长经 ncclCollCbdPart 解成当前通道的起点和长度|
-|`chunkSize`、`chunkGrainsLo/Mid/Hi`、`chunkCount`|Host 字节、work 中的 grain 个数、GPU 元素|编码：chunkSize/grainSize；解码：grains × (grainSize/sizeof(T))。尾圈可能重新写局部 chunkCount|
-|`loopCount`、`elemOffset`、`remCount`|当前 channel 的元素数尺度|名义圈跨度、当前圈相对起点、尚待处理量；外层循环使用进入循环前算出的 loopCount|
-|`chunk`、`chunkOffset`、`offset`、`nelem`|块编号、圈内元素偏移、全数组元素偏移、本次有效元素数|块编号依环阶段变化，chunkOffset=chunk×chunkCount，三段偏移求和传给原语|
-|`chunkSteps`、`sliceSteps`、`SlicePerChunk`、`StepPerSlice`|协议步数或片数|本例 Host 为 4、2，GPU 模板为 2、2；即 2 slices/chunk、2 steps/slice|
-|`stepSize`、`connStepSize`、`sliceSize`|Host stepSize 为 B，Simple GPU 侧的三个局部长度为元素|设备默认 stepSize=buffSizes/8/sizeof(T)，连接槽地址用 connStepSize；动态 sliceSize 还被剩余元素数裁剪|
-|`step`、`connStepCache`、`head/tail`|连接累计同步进度|等待角色检查对端缓存进度，发布角色更新进度；在常规 FIFO 地址分支，槽下标为 step % NCCL_STEPS|
-|`nstepsPerLoop`、`nchunksPerLoop`、`proxyOp->nsteps`|算法链路推进次数、块个数、代理协议步数|RingTwice 是 `2 × (nranks − 1)`、`nranks`；普通 Host 公式为 `nstepsPerLoop × nLoops × chunkSteps`，后续注册或特化路径可覆盖|
+|变量|单位和用法|
+|---|---|
+|`kind`、`nMaxChannels`、`trafficBytes`|任务类别、通道上限、估算流量（字节）。调度器按 CollNet、NVLS 等类别汇总，再按该类预算计算 `trafficPerChannel`|
+|`rank`、`ringIx`、`userRanks[]`|全局 rank 编号、以 rank 0 为原点的环位置、本地 rank 看出去的环顺序。地址和通信阶段见 [Ring 逐跳地址](02-ring.md#rank-addresses)|
+|`channelId`、`channelLo`、`channelHi`、`channelMask`|实际通道编号、work 的通道编号范围、计划的通道位图。GPU 用 `blockIdx.x` 找到位图中对应的置位|
+|`count`、`datatype`、`elementSize`|API 元素数、数据类型、每元素字节数。AllReduce 保留归约类型，普通 AllGather 和 Broadcast 会转为 int8 并相应放大内部 `count`|
 
-Simple 的动态片长公式为 `max(ceil(nelem/(16×SlicePerChunk))×16, nominalSliceElements/32)`，再在每片执行时裁到剩余长度。这里的 16 以元素为单位；Ring 尾块的对齐参数 16 以字节为单位。直接访问 peer 缓冲或已注册 NET 缓冲时要看指针选择分支，用户数据可能绕开常规 FIFO 数据区。[Simple 模板实参](../../src/device/all_reduce.h#L231) · [片长公式](../../src/include/coll_sizes.h#L129) · [direct 与 FIFO 指针选择](../../src/device/prims_simple.h#L104) · [代理步数](../../src/enqueue/enqueue.cc#L2482)
+`chunkSize`、`chunkCount`、`loopSize`、`loopCount`、`sliceSize` 的作用域和单位统一见 [数据切分主章的变量表](13-host-device-data-split.md#terms)。遇到同名变量时，先看它出现在 Host 的 `calcCollChunking`、设备的 `runRing`，还是设备原语的 `genericOp`。

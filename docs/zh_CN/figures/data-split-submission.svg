@@ -45,9 +45,9 @@
 <g id="node4" class="node">
 <title>D</title>
 <path fill="#eef6fb" stroke="#7094aa" d="M266,-701C266,-701 12,-701 12,-701 6,-701 0,-695 0,-689 0,-689 0,-653 0,-653 0,-647 6,-641 12,-641 12,-641 266,-641 266,-641 272,-641 278,-647 278,-653 278,-653 278,-689 278,-689 278,-695 272,-701 266,-701"/>
-<text text-anchor="middle" x="139" y="-681.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">ncclDevWorkColl：指针、channelL</text>
-<text text-anchor="middle" x="139" y="-667.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">o、channelHi（首末通道编号）、cbd.cou</text>
-<text text-anchor="middle" x="139" y="-653.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">nt 与 chunkGrains</text>
+<text text-anchor="middle" x="139" y="-681.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">ncclDevWorkColl：sendbuff、recvbuff</text>
+<text text-anchor="middle" x="139" y="-667.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">channelLo、channelHi、cbd.countLo</text>
+<text text-anchor="middle" x="139" y="-653.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">cbd.chunkGrainsLo 等区间与块长</text>
 </g>
 <!-- C&#45;&gt;D -->
 <g id="edge3" class="edge">
@@ -59,8 +59,8 @@
 <g id="node5" class="node">
 <title>P</title>
 <path fill="#eef6fb" stroke="#7094aa" d="M522.5,-694C522.5,-694 313.5,-694 313.5,-694 307.5,-694 301.5,-688 301.5,-682 301.5,-682 301.5,-660 301.5,-660 301.5,-654 307.5,-648 313.5,-648 313.5,-648 522.5,-648 522.5,-648 528.5,-648 534.5,-654 534.5,-660 534.5,-660 534.5,-682 534.5,-682 534.5,-688 528.5,-694 522.5,-694"/>
-<text text-anchor="middle" x="418" y="-674.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">ncclProxyOp：channelId、chann</text>
-<text text-anchor="middle" x="418" y="-660.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">elSize、loopOffset、nsteps</text>
+<text text-anchor="middle" x="418" y="-674.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">ncclProxyOp：channelId、channelSize</text>
+<text text-anchor="middle" x="418" y="-660.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">loopOffset、nsteps</text>
 </g>
 <!-- C&#45;&gt;P -->
 <g id="edge4" class="edge">
@@ -164,7 +164,7 @@
 <g id="node12" class="node">
 <title>K</title>
 <path fill="#eef6fb" stroke="#7094aa" d="M353.5,-162C353.5,-162 120.5,-162 120.5,-162 114.5,-162 108.5,-156 108.5,-150 108.5,-150 108.5,-138 108.5,-138 108.5,-132 114.5,-126 120.5,-126 120.5,-126 353.5,-126 353.5,-126 359.5,-126 365.5,-132 365.5,-138 365.5,-138 365.5,-150 365.5,-150 365.5,-156 359.5,-162 353.5,-162"/>
-<text text-anchor="middle" x="237" y="-140.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">Primitives：读原用户数据，归约或写出</text>
+<text text-anchor="middle" x="237" y="-140.6" font-family="Noto Sans CJK SC" font-size="13.00" fill="#153445">runRing：loop、chunk → 原语：slice</text>
 </g>
 <!-- J&#45;&gt;K -->
 <g id="edge11" class="edge">
