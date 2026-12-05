@@ -7,7 +7,7 @@
 |3. 初始化和选型|通信器怎样建环、建树、放置 work？拓扑和消息大小如何影响算法、协议与通道数？|[初始化到 kernel](03-execution.md) · [通道与调优](09-tuning.md)|
 |4. Ring 与 Tree|全局 rank 和环位置怎么影响地址？三协议怎样装填最后一块？Tree 的父子关系怎样决定上下行？|[五种 Ring 的逐跳地址](02-ring.md) · [Ring 三协议](08-ring-protocols.md) · [Tree AllReduce](07-tree-allreduce.md)|
 |5. 其他算法与执行路径|注册如何改变 CollNet、NVLS 的寻址？PAT 一步读写哪里？复制引擎如何完成 AllGather？|[CollNet、NVLS 的数据切分](13-host-device-data-split.md#collnet-direct-data-layout) · [PAT 逐步轨迹与 RMA、GIN](12-special-algorithms.md) · [复制引擎 AllGather](15-copy-engine-allgather.md)|
-|6. 网络与资源回收|Send/Recv、AlltoAll 怎样分段？网络请求怎样分给 QP？GPU、Proxy、CUDA Graph 各何时完成或回收？|[P2P、NET/IB、QP/MR 与完成时序](04-transport.md)|
+|6. 传输缓冲区与资源回收|P2P、SHM、NET、COL、NVLS 怎样申请中转区，怎样交给 GPU？网络请求和 QP 又如何完成与回收？|[五种传输中转缓冲区图解](16-transport-staging-buffers.md) · [P2P、NET/IB、QP/MR 与完成时序](04-transport.md)|
 |随时查阅|按文件、类型、函数、行号搜索，或复核图与算例|[文件与符号索引](05-index.md) · [离线阅读器](reader.html) · [编辑器定位与核验](06-verification.md)|
 
 ## 按源码目录阅读

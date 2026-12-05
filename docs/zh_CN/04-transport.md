@@ -1,5 +1,7 @@
 # P2P、NET/IB 数据传输、完成与资源回收
 
+要追踪 `struct ncclTransport` 的缓冲区申请、映射和注册、Host 赋值和 GPU 取槽，先读[五种传输中转缓冲区图解](16-transport-staging-buffers.md)。本章接着讲 P2P 消息分段、NET 完成时序和 IB QP/MR。
+
 <a id="peer-partition"></a>
 
 ## Send/Recv 及普通 AlltoAll 的分区
