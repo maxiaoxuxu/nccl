@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1240" viewBox="0 0 1200 1240" role="img" aria-labelledby="title desc">
+<title id="title">对称窗口注册流程与远端地址映射</title>
+<desc id="desc">NCCL 2.28.9 · 对应文档 4.1 节 · 固定观察 rank 1 如何获得 rank 3 的接收窗口地址</desc>
+<defs><marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker><marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker></defs>
+<rect width="1200" height="1240" fill="#eff5fa"/>
+<g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
+<text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">对称窗口注册流程与远端地址映射</text>
+<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 4.1 节 · 固定观察 rank 1 如何获得 rank 3 的接收窗口地址</text>
+<rect x="36" y="104" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="129" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">1</text>
+<text x="88" y="129" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">每个 rank 各自准备接收缓冲区，再登记窗口</text>
+<rect x="36" y="149" width="550" height="147" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="179" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">rank 1 的调用</text>
+<text x="53" y="208" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ncclMemAlloc() 分配本地显存，窗口起点为 A</text>
+<text x="53" y="235" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ncclCommWindowRegister(comm, A, size, ...)</text>
+<text x="53" y="262" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">后续集合通信传入的 recvBuff = A + 4096</text>
+<rect x="614" y="149" width="550" height="147" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="631" y="179" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">rank 3 的调用</text>
+<text x="631" y="208" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ncclMemAlloc() 分配本地显存，窗口起点为 B</text>
+<text x="631" y="235" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ncclCommWindowRegister(comm, B, size, ...)</text>
+<text x="631" y="262" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">后续集合通信传入的 recvBuff = B + 4096</text>
+<path d="M311 297V320H600V345" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<path d="M889 297V320H600V345" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="346" width="1128" height="124" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="376" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">ncclCommWindowRegister() → regTaskQueue</text>
+<text x="53" y="405" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">每个 rank 入队自己的 userPtr、userSize、winFlags、outWinDev，标志使用 NCCL_WIN_COLL_SYMMETRIC。</text>
+<text x="53" y="432" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">组提交时，ncclCommGroupRegisterSymmetric() 取出任务，调用 ncclDevrWindowRegisterInGroup()。</text>
+<path d="M600 471V490" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="491" width="1128" height="144" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="521" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">ncclDevrWindowRegisterInGroup() → symMemoryObtain() → symMemoryMapLsaTeam()</text>
+<text x="53" y="550" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">cuMemGetAddressRange() 找出窗口所属的显存分配，cuMemRetainAllocationHandle() 取分配句柄。</text>
+<text x="53" y="577" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">首次映射该分配时，组内交换句柄。rank 1 导入 rank 3 的句柄，用 cuMemMap() 连接到那块显存。</text>
+<text x="53" y="604" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">cuMemSetAccess() 允许 rank 1 对映射地址读写。注册阶段传的是句柄和窗口信息。</text>
+<path d="M600 636V664" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="671" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="696" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">2</text>
+<text x="88" y="696" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">放大 rank 1 的 GPU 虚拟地址区域 · 相邻 rank 区域间距为 bigSize</text>
+<rect x="36" y="715" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="177" y="742" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">rank 0 的区域</text>
+<text x="177" y="770" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">lsaFlatBase</text>
+<text x="177" y="797" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">区内 + bigOffset 找窗口</text>
+<rect x="318" y="715" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="459" y="742" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">rank 1 的区域</text>
+<text x="459" y="770" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">lsaFlatBase + 1×bigSize</text>
+<text x="459" y="797" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">区内 + bigOffset 找窗口</text>
+<rect x="600" y="715" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="741" y="742" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">rank 2 的区域</text>
+<text x="741" y="770" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">lsaFlatBase + 2×bigSize</text>
+<text x="741" y="797" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">区内 + bigOffset 找窗口</text>
+<rect x="882" y="715" width="282" height="99" rx="0" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="1023" y="742" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">rank 3 的区域</text>
+<text x="1023" y="770" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">lsaFlatBase + 3×bigSize</text>
+<text x="1023" y="797" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">区内 + bigOffset 找窗口</text>
+<path d="M1023 815V840H600V863" fill="none" stroke="#527188" stroke-width="2.3" stroke-dasharray="7 6" marker-end="url(#arrow)"/>
+<rect x="36" y="864" width="1128" height="151" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="53" y="894" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">symWindowCreate() 保存窗口描述 · 每张卡的本地起点可以不同</text>
+<text x="53" y="923" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 1 的 recvWin-&gt;userPtr 是 A。recvWin-&gt;bigOffset 是窗口在每个 rank 虚拟区域中的位置。</text>
+<text x="53" y="950" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">bigOffset = 显存分配在区域内的偏移 + 窗口在该显存分配内的偏移。</text>
+<text x="53" y="977" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">以 rank 1 的地址视角，lsaFlatBase + 3×bigSize + bigOffset 对应 rank 3 的窗口起点 B 所指显存。</text>
+<path d="M600 1016V1038" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="1039" width="1128" height="151" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="1069" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">集合通信再加窗口内部的 offset · 交给 ncclDevrGetLsaRankPtr()</text>
+<text x="53" y="1098" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 3 的 recvBuff 从窗口内 +4096 B 开始，再向后 8 B 找来源 rank 1 的接收槽。</text>
+<text x="53" y="1125" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">本例 offset = 4096 + 1×8 = 4104 B。</text>
+<text x="53" y="1152" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">peerRecvBuff = lsaFlatBase + 3×bigSize + recvWin-&gt;bigOffset + 4104。</text>
+</g>
+</svg>

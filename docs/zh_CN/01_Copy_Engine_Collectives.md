@@ -2,6 +2,19 @@
 
 本文对应 `v2.28.9-1`，源码基线为 [`dbc86fd06e8b`](https://github.com/maxiaoxuxu/nccl/commit/dbc86fd06e8b0c4517b95d8958a09ccacf9520c9)。分析覆盖从公开集合通信接口到 CUDA 复制提交的完整链路，示例数值从源码推导。
 
+## 读图顺序
+
+四张图共用一个四卡 `AlltoAll` 算例。固定追踪 rank 1 的 `[130, 131]`，共 8 字节，最后写入 rank 3 的接收槽 `[1]`。先看变量如何从一个函数传给下一个，再用同样的值算一遍显存地址。点击文中原图链接可以放大阅读。
+
+| 读到哪张图 | 沿这条线跟什么 |
+| --- | --- |
+| [图 1 · 窗口注册](#figure-window-registration) | 从 `ncclCommWindowRegister()` 追到对端映射，认清本地 `userPtr`、每个 rank 的地址区域与 `bigOffset`。 |
+| [图 2 · 函数调用流程](#figure-function-call-flow) | 从公开接口进入 `taskAppend()`，沿首次初始化与回退分支，追 `ncclInfo`、`ncclTaskColl` 和 `ceCollArgs`。 |
+| [图 3 · 数据与地址放大图](#figure-alltoall-byte-flow) | 从发送槽 `[3]` 追到 `srcs[2]`、`dsts[2]`、`sizes[2]`，再看 GPU 把 8 字节写到哪一格。 |
+| [图 4 · stream 同步与执行](#figure-stream-sync-and-copy) | 辨认主机提交、GPU 等待、GPU 实际复制，以及何时能使用接收结果。 |
+
+图的画法参考 [2.12.12 分支第 14 章的同一片数据逐层放大图](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/nccl-2.12.12-codex/docs/zh_CN/proxy-data-diagrams/data-slicing-hierarchy.svg)。
+
 ## 1. 先看一笔复制涉及的三件事
 
 假设 rank 1 需要把自己显存里的两个 `int32` 整数 `[130, 131]` 发给 rank 3。`AlltoAll` 规定 rank 1 从自己的发送槽 `[3]` 取数据，rank 3 把数据放进自己的接收槽 `[1]`。两个槽里的数字分别表示目标 rank 和来源 rank。后文一直用这笔复制。
@@ -75,20 +88,13 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 先注册应用缓冲区，再发起通信。两个动作都经过组调度，分别完成**建立窗口映射**和**提交本次通信**。
 
-```mermaid
-flowchart TD
-    A["ncclCommWindowRegister 登记用户缓冲区"] --> B["对称注册组建立对端显存映射"]
-    B --> C["ncclAlltoAll 构造 ncclInfo"]
-    C --> D{"taskAppend 找到窗口且满足条件？"}
-    D -->|否| E["创建常规通信任务"]
-    D -->|是| F["ceCollTaskAppend 保存任务"]
-    F --> G["组提交时按需初始化通知窗口"]
-    G --> H["ncclLaunchPrepare 生成复制计划"]
-    H --> I["doLaunches 调用 ncclLaunchCeColl"]
-    I --> J["ncclCeAlltoAll 排入同步和复制"]
-```
-
 ### 4.1 注册阶段建立远端地址
+
+<a id="figure-window-registration"></a>
+
+![图 1。窗口从登记、句柄交换和映射一路推到 rank 3 的接收窗口，并展示大地址区与窗口内偏移。](ce-diagrams/01-window-registration.svg)
+
+**图 1 · 窗口注册和地址映射流程。** 图中的 `A`、`B` 分别是两张卡在应用侧看到的本地指针。沿 rank 1 的虚拟地址区，先走 `3 × bigSize` 选中 rank 3，再加 `bigOffset` 找到接收窗口，最后加 `offset` 定位到该窗口内部的数据槽。两个偏移分别从哪里开始量，都在图里标出。[打开图 1 原图](ce-diagrams/01-window-registration.svg)
 
 1. `ncclCommWindowRegister()` 将 `userPtr`、`userSize` 和 `winFlags` 放进 `regTaskQueue`。分组处理到 `ncclCommGroupRegisterSymmetric()` 时，它取出任务并调用 `ncclDevrWindowRegisterInGroup()`。
 2. `ncclDevrWindowRegisterInGroup()` 找到 `userPtr` 属于哪块 CUDA 分配，保留该分配的句柄。首次映射该分配时，`symMemoryObtain()` 在虚拟区域内为它确定偏移，再调用 `symMemoryMapLsaTeam()`。
@@ -98,6 +104,12 @@ flowchart TD
 源码见 [注册请求入队](../../src/dev_runtime.cc#L890-L921)、[处理注册请求](../../src/group.cc#L223-L235)、[获取显存分配](../../src/dev_runtime.cc#L578-L631)、[取得分配偏移](../../src/dev_runtime.cc#L360-L398)、[映射对端显存](../../src/dev_runtime.cc#L147-L197) 和 [按指针查窗口](../../src/dev_runtime.cc#L952-L964)。
 
 ### 4.2 集合通信阶段将参数交给复制函数
+
+<a id="figure-function-call-flow"></a>
+
+![图 2。从 ncclAlltoAll 到 ncclCeAlltoAll 的函数调用流程，标出资格判定、首次初始化、计划选择和各级任务字段。](ce-diagrams/02-function-call-flow.svg)
+
+**图 2 · 函数调用与参数流。** 先跟 `ncclInfo` 看到 `taskAppend()` 如何判断，再沿 `ncclTaskColl` 看到具体参数怎样写进 `plan->ceCollArgs`。首次操作从 `ceInitTaskQueue` 绕到 `ncclCeInit()`，后续操作直接沿已初始化的路径进入 `doLaunches()`。图底的 `nElts=2` 和 `eltSize=4 B` 接给图 3 使用。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
 
 | 调用点 | 读了什么 | 写到哪里或者调用谁 |
 | --- | --- | --- |
@@ -117,6 +129,12 @@ flowchart TD
 ## 5. 跟着 `ncclCeAlltoAll()` 搬运两个整数
 
 假设四个 rank 都传 `count = 2`、`datatype = ncclInt32`，并且通信使用独立的发送和接收缓冲区。每一对发送方和接收方之间有两个元素，`chunkBytes = args->nElts * args->eltSize = 2 × 4 = 8` 字节。各 rank 的 `recvBuff` 都位于各自接收窗口起点之后 `4096` 字节。
+
+<a id="figure-alltoall-byte-flow"></a>
+
+![图 3。将同一段八字节从发送槽、接收窗口偏移和复制清单放大到最终的 rank 3 接收槽。](ce-diagrams/03-alltoall-byte-flow.svg)
+
+**图 3 · 同一段数据逐层放大。** 橙色高亮跟踪 `[130, 131]` 的发送槽及对应清单项。送给 CUDA 的本地指针从 `sendBuff + 24 B` 取得，远端指针指向 rank 3 的窗口内 `[4104,4112)`。绿色粗箭头表示 GPU 实际写入的 8 字节。图里的清单下标 `2`、发送槽下标 `3`、接收槽下标 `1` 分别对应不同的变量。[打开图 3 原图](ce-diagrams/03-alltoall-byte-flow.svg)
 
 ### 5.1 rank 1 如何定位发送槽和接收槽
 
@@ -183,21 +201,13 @@ CUDA 在 stream 执行到这一笔时，从 rank 1 的发送槽 `[3]` 读 8 字�
 
 四种实现都在实际复制前后调用 `ncclMemOpSync()`。复制前要等所有 rank 的 stream 到达就绪点，复制后要等所有 rank 的相关写入结束，再允许后续 stream 操作消费接收缓冲区。
 
-```mermaid
-sequenceDiagram
-    participant R1 as rank 1 的通信 stream
-    participant R3 as rank 3 的通信 stream
-    R1->>R3: 写入 rank 3 就绪槽中的第 1 项
-    R3->>R1: 写入 rank 1 就绪槽中的第 3 项
-    Note over R1,R3: 各 rank 在本地等待所有其他 rank 就绪
-    R1->>R3: 将发送段 3 写到接收槽 1
-    R3->>R1: 将发送段 1 写到接收槽 3
-    R1->>R3: 写入 rank 3 完成槽中的第 1 项
-    R3->>R1: 写入 rank 1 完成槽中的第 3 项
-    Note over R1,R3: 等待所有其他 rank 完成后继续执行
-```
+<a id="figure-stream-sync-and-copy"></a>
 
-图以两张卡说明四卡示例中的两方交互，假设 `useCompletePtr` 起始为 `false` 且中间没有额外同步。`ncclMemOpSync()` 每调用一次都会切换通知数组，所以插入中间同步后，同步槽仍按调用轮次交替使用。
+![图 4。主机提交三段命令，rank 1 与 rank 3 的 GPU stream 分别执行就绪写等、数据复制和完成写等。](ce-diagrams/04-stream-sync-and-copy.svg)
+
+**图 4 · 主机提交与 GPU 执行。** 从上半部分的三个主机调用，读到下半部分各自 stream 的等待条件。图中从全新的 `ceSeqNum=0` 开始，就绪写 `1`、完成写 `2`。横向虚线表示两边写入对方的同步标记，绿色横箭头表示 rank 1 写往 rank 3 的用户数据。[打开图 4 原图](ce-diagrams/04-stream-sync-and-copy.svg)
+
+图中展开四卡示例里的两个 rank，rank 0 和 rank 2 仍参与跨 rank 同步。示例假设 `useCompletePtr` 起始为 `false` 且中间没有额外同步。`ncclMemOpSync()` 每调用一次都会切换通知数组，所以插入中间同步后，同步槽仍按调用轮次交替使用。
 
 - **单播通知。** `comm->nvlsSupport` 为假时，`ncclPrepUCSync()` 逐个计算其他 rank 的通知槽地址，生成 32 位写操作，再生成等待本地槽的操作。等待条件是槽里的值等于本轮标记。
 - **多播通知。** `comm->nvlsSupport` 为真时，`ncclPrepMCSync()` 获取多播映射，调用 `cudaMemcpyAsync()` 向该地址写入本 rank 的标记，再构造本地等待。多播在这里用于发同步通知，`AlltoAll` 的数据仍按 `dstRank` 逐个计算接收地址。

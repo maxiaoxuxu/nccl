@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1925" viewBox="0 0 1200 1925" role="img" aria-labelledby="title desc">
+<title id="title">同一段 8 字节从用户发送数组走到远端接收槽</title>
+<desc id="desc">NCCL 2.28.9 · 对应文档 5.1–5.3 节 · 4 个 rank · 固定 rank 1 → rank 3 · 区间左闭右开</desc>
+<defs><marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker><marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker></defs>
+<rect width="1200" height="1925" fill="#eff5fa"/>
+<g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
+<text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">同一段 8 字节从用户发送数组走到远端接收槽</text>
+<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 5.1–5.3 节 · 4 个 rank · 固定 rank 1 → rank 3 · 区间左闭右开</text>
+<rect x="36" y="102" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="127" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">1</text>
+<text x="88" y="127" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">ncclCeAlltoAll() 读取 plan-&gt;ceCollArgs，算出每段数据长度</text>
+<rect x="36" y="146" width="1128" height="122" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="176" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">ncclAlltoAll 的 count 与 datatype → args-&gt;nElts 与 args-&gt;eltSize</text>
+<text x="53" y="205" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">chunkBytes = nElts × eltSize = 2 个元素 × 4 B/元素 = 8 B。</text>
+<text x="53" y="232" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">每个 rank 的 sendBuff 有 4 个目标槽，recvBuff 有 4 个来源槽，每个缓冲区示例有效数据共 32 B。</text>
+<path d="M600 269V286" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="293" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="318" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">2</text>
+<text x="88" y="318" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">源地址由目标 rank 决定 · rank 1 的发送缓冲区</text>
+<rect x="36" y="337" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="177" y="364" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">目标槽 [0]</text>
+<text x="177" y="392" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">[100, 101]</text>
+<text x="177" y="419" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">[0,8) B</text>
+<rect x="318" y="337" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="459" y="364" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">目标槽 [1]</text>
+<text x="459" y="392" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">[110, 111]</text>
+<text x="459" y="419" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">[8,16) B</text>
+<rect x="600" y="337" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="741" y="364" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">目标槽 [2]</text>
+<text x="741" y="392" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">[120, 121]</text>
+<text x="741" y="419" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">[16,24) B</text>
+<rect x="882" y="337" width="282" height="99" rx="0" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="1023" y="364" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">目标槽 [3]</text>
+<text x="1023" y="392" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">[130, 131]</text>
+<text x="1023" y="419" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">[24,32) B</text>
+<path d="M1023 437V457H600V478" fill="none" stroke="#527188" stroke-width="2.3" stroke-dasharray="7 6" marker-end="url(#arrow)"/>
+<rect x="36" y="479" width="1128" height="117" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="509" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">r = 2 → dstRank = (comm-&gt;rank + r) % comm-&gt;nRanks = (1 + 2) % 4 = 3</text>
+<text x="53" y="538" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">因此 srcPtr = mySendBuff + dstRank × chunkBytes = mySendBuff + 24 B，即目标槽 [3] 的起点。</text>
+<text x="53" y="565" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">r 是本 rank 的循环计数，dstRank 是目标 rank。源地址指向的原始数据为 [130, 131]。</text>
+<path d="M600 597V621" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="625" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="650" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">3</text>
+<text x="88" y="650" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">目标槽由来源 rank 决定 · 先在本地算偏移，再换到目标 rank 映射</text>
+<rect x="36" y="669" width="1128" height="141" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="699" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">本地 dstPtr 只用于计算远端窗口内偏移</text>
+<text x="53" y="728" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">myRecvBuff 位于本地窗口起点之后 4096 B。comm-&gt;rank=1，来源槽 [1] 再加 1×8 B。</text>
+<text x="53" y="755" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">offset = dstPtr − recvWin-&gt;userPtr = 4096 + 8 = 4104 B。</text>
+<text x="53" y="782" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">相对 recvBuff 的槽位范围为 [8,16) B。相对窗口起点的同一槽位范围为 [4104,4112) B。</text>
+<path d="M600 811V839" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="840" width="1128" height="139" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="53" y="870" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">ncclDevrGetLsaRankPtr(comm, recvWin, offset, dstRank, &amp;peerRecvBuff)</text>
+<text x="53" y="899" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">先选第 3 个 rank 区域 lsaFlatBase + 3×bigSize，再加 recvWin-&gt;bigOffset 找接收窗口起点。</text>
+<text x="53" y="926" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">最后加 4104 B，peerRecvBuff 就指向 rank 3 的接收槽 [1]。</text>
+<text x="53" y="953" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 1 持有可用于 CUDA 复制的远端映射指针。目标显存由 rank 3 持有。</text>
+<path d="M600 980V1009" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="1017" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="1042" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">4</text>
+<text x="88" y="1042" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">ncclCeAlltoAll() 生成 CPU 侧清单 · 选择第 2 项只放大这一笔</text>
+<rect x="36" y="1061" width="1128" height="239" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<rect x="37" y="1201" width="1126" height="43" rx="0" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="1094" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">i</text>
+<text x="148" y="1094" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">srcs[i] 指向 rank 1 的发送槽</text>
+<text x="603" y="1094" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">dsts[i] 指向目标 rank 的接收槽</text>
+<text x="1087" y="1094" font-size="18" font-weight="700" fill="#19344c" text-anchor="middle">sizes[i]</text>
+<text x="53" y="1138" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">0</text>
+<text x="148" y="1138" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">发送槽 [1]，相对 sendBuff +8 B</text>
+<text x="603" y="1138" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 1 的来源槽 [1]，相对窗口 +4104 B</text>
+<text x="1087" y="1138" font-size="19" font-weight="400" fill="#19344c" text-anchor="middle">8 B</text>
+<text x="53" y="1181" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">1</text>
+<text x="148" y="1181" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">发送槽 [2]，相对 sendBuff +16 B</text>
+<text x="603" y="1181" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 2 的来源槽 [1]，相对窗口 +4104 B</text>
+<text x="1087" y="1181" font-size="19" font-weight="400" fill="#19344c" text-anchor="middle">8 B</text>
+<text x="53" y="1224" font-size="19" font-weight="700" fill="#19344c" text-anchor="start">2</text>
+<text x="148" y="1224" font-size="19" font-weight="700" fill="#19344c" text-anchor="start">发送槽 [3]，相对 sendBuff +24 B</text>
+<text x="603" y="1224" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">rank 3 的来源槽 [1]，相对窗口 +4104 B</text>
+<text x="1087" y="1224" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">8 B</text>
+<text x="53" y="1267" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">3</text>
+<text x="148" y="1267" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">发送槽 [0]，相对 sendBuff +0 B</text>
+<text x="603" y="1267" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 0 的来源槽 [1]，相对窗口 +4104 B</text>
+<text x="1087" y="1267" font-size="19" font-weight="400" fill="#19344c" text-anchor="middle">8 B</text>
+<text x="36" y="1331" font-size="20" font-weight="400" fill="#19344c" text-anchor="start">容量为 nRanks × nRanks = 16 项，本 rank 实际填 4 项，所以 numOps = 4。</text>
+<path d="M600 1343V1370" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="1377" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="1402" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">5</text>
+<text x="88" y="1402" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">从复制清单到 GPU 实际读写</text>
+<rect x="36" y="1421" width="1128" height="119" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="53" y="1451" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">ncclCeLaunchBatchOps() → cudaMemcpyBatchAsync() 或 cudaMemcpyAsync()</text>
+<text x="53" y="1480" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">下标 2 的三个参数一起交给 CUDA。目标 = peerRecvBuff，源 = srcPtr，长度 = 8 B。</text>
+<text x="53" y="1507" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">GPU 执行读写时，rank 1 发送槽 [3] 的 8 字节沿互连写入 rank 3 接收槽 [1]。</text>
+<path d="M600 1542V1572" fill="none" stroke="#21705c" stroke-width="4" marker-end="url(#data)"/>
+<text x="622" y="1567" font-size="18" font-weight="700" fill="#21705c" text-anchor="start">真正搬运 8 B</text>
+<rect x="36" y="1573" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="177" y="1600" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">来源槽 [0]</text>
+<text x="177" y="1628" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">[30, 31]</text>
+<text x="177" y="1655" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">[4096,4104) B</text>
+<rect x="318" y="1573" width="282" height="99" rx="0" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="459" y="1600" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">来源槽 [1]</text>
+<text x="459" y="1628" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">[130, 131]</text>
+<text x="459" y="1655" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">[4104,4112) B</text>
+<rect x="600" y="1573" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="741" y="1600" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">来源槽 [2]</text>
+<text x="741" y="1628" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">[230, 231]</text>
+<text x="741" y="1655" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">[4112,4120) B</text>
+<rect x="882" y="1573" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="1023" y="1600" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">来源槽 [3]</text>
+<text x="1023" y="1628" font-size="20" font-weight="700" fill="#19344c" text-anchor="middle">[330, 331]</text>
+<text x="1023" y="1655" font-size="17" font-weight="400" fill="#425e73" text-anchor="middle">[4120,4128) B</text>
+<text x="36" y="1704" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">最终布局在 rank 3 的接收窗口内。这里只有槽 [1] 是 rank 1 写入的，其余槽由各来源 rank 写入。</text>
+<rect x="36" y="1745" width="1128" height="118" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="53" y="1775" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">读图时区分两个下标</text>
+<text x="53" y="1804" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">发送槽号是 dstRank=3，接收槽号是 comm-&gt;rank=1。清单序号 i=2 来自循环追加顺序。</text>
+<text x="53" y="1831" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">三者分别回答从哪取数据、放到哪一格、CUDA 用清单中的哪一项参数。</text>
+</g>
+</svg>
