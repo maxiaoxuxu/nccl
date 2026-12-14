@@ -28,8 +28,8 @@
 <path d="M778 223H806" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <rect x="36" y="322" width="1128" height="122" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
 <text x="53" y="352" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">例子 · rank 3 的 stream 此时还在执行前面的计算</text>
-<text x="53" y="381" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 1 的主机已经调用并返回 cudaMemcpyAsync()，GPU stream 却还在等 rank 3 写就绪标记。</text>
-<text x="53" y="408" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">前面的工作与就绪等待结束后，CUDA 调度该复制执行，8 字节才开始搬运。</text>
+<text x="53" y="381" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">图示场景中，rank 1 的主机已经从 cudaMemcpyAsync() 返回，stream 仍可在等待 rank 3 的就绪通知。</text>
+<text x="53" y="408" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">就绪等待通过后，复制才具备执行条件。硬件实际开始时间需通过运行时观测。</text>
 <g transform="translate(0 154)">
 <rect x="36" y="366" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="54" y="391" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">2</text>

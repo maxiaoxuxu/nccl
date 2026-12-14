@@ -66,6 +66,6 @@
 <text x="53" y="1311" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">ncclPrepMCSync() · cudaMemcpyHostToDevice · sizeof(uint32_t)=4 B</text>
 <text x="53" y="1340" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">多播同步分支用 cudaMemcpyAsync() 将一个通知标记写到多播地址。此地址来自 ceSyncWin。</text>
 <text x="53" y="1367" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">用户数据的源地址由 args-&gt;sendBuff 算出，目标地址是 peerRecvBuff，长度为本例的 chunkBytes=8 B。</text>
-<text x="53" y="1394" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc 的用户数据提交使用上述两个异步接口，源码在这条路径未调用 cudaMemcpy()。</text>
+<text x="53" y="1394" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">源码可核对的是调用和参数。硬件复制引擎编号与执行起点属于运行时观测。</text>
 </g>
 </svg>

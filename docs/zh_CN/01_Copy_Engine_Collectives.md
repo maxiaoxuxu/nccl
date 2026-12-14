@@ -2,7 +2,9 @@
 
 本文对应 `v2.28.9-1`，源码基线为 [`dbc86fd06e8b`](https://github.com/maxiaoxuxu/nccl/commit/dbc86fd06e8b0c4517b95d8958a09ccacf9520c9)。分析覆盖从公开集合通信接口到 CUDA 复制提交的完整链路，示例数值从源码推导。
 
-**执行到 `cudaMemcpyAsync()` 是主机向 CUDA 提交复制。** 复制引擎实际开始搬数据，要等该 stream 的前序工作和就绪等待通过，再由 CUDA 调度执行。rank 3 可以读取整轮接收结果，还要等其 stream 上的完成同步通过。想直接看这三个时刻，打开[图 4](#figure-stream-sync-and-copy)。
+**源码能确认 `ncclCeLaunchBatchOps()` 向 CUDA 提交了哪一笔复制，以及它在 stream 上的顺序。** `cudaMemcpyAsync()` 之后何时开始设备读写，由 CUDA 调度。接收 rank 的后续工作在完成同步之后读取整轮结果。要比较这三个时刻，看[图 4](#figure-stream-sync-and-copy)。
+
+下文把证据分为三层：**NCCL 源码**确认分支、参数和提交顺序；**CUDA 与 NVIDIA 文档**说明流的执行语义及复制引擎路径的设计；**主机侧对照**检查原函数生成的地址和调用记录。具体硬件引擎编号、实际传输开始时间和实测链路属于运行时观测。
 
 ## 读图顺序
 
@@ -36,9 +38,9 @@
 | --- | --- |
 | 对称内存能力 | 通信器有条件建立一套 GPU 显存地址映射，让 rank 1 能算出 rank 3 接收缓冲区的地址。这个能力由 `comm->symmetricSupport` 表示。实际可用的窗口由每个 rank 注册自己的缓冲区后建立。 |
 | 复制清单 | 主机上的三组数组。对第 `i` 笔复制，`srcs[i]` 存从哪读，`dsts[i]` 存往哪写，`sizes[i]` 存搬多少字节。这笔数据在显存里，CPU 填清单时只写地址和字节数。 |
-| 数据复制 | CUDA 收到复制命令后，GPU 复制引擎从 rank 1 的发送槽读取 8 字节，经 GPU 互连写到 rank 3 的接收槽。写进去的 8 字节就是 `[130, 131]` 的原始字节。 |
+| 数据复制 | NCCL 提交设备到设备复制，指定从 rank 1 的发送槽读 8 字节，写到映射后的 rank 3 接收槽。待 CUDA 执行后，写入的是 `[130, 131]` 的原始字节。 |
 
-复制引擎（Copy Engine，源码简称 `CE`）是 GPU 上执行数据搬运的硬件。`NCCL_CTA_POLICY_ZERO` 是零线程块策略，CTA 指 CUDA 线程块。这条路径由主机组织复制操作，数据搬运使用 CUDA 复制接口，省去为这一笔搬运启动 NCCL GPU 通信内核。
+复制引擎（Copy Engine，源码简称 `CE`）是 GPU 上执行数据搬运的硬件。`NCCL_CTA_POLICY_ZERO` 是零线程块策略，CTA 指 CUDA 线程块。源码中 `doLaunches()` 对 `isCeColl` 计划调用 `ncclLaunchCeColl()`，数据由 CUDA 复制接口提交。NVIDIA 把这条路径描述为利用专用复制引擎卸载通信内核。看到任意一次 `cudaMemcpyAsync()` 调用，只能据其参数判断所提交的复制类型和地址。 [提交分支](../../src/group.cc#L300-L310) · [NVIDIA 对 NCCL 2.28 复制引擎的说明](https://developer.nvidia.com/blog/fusing-communication-and-compute-with-new-device-api-and-copy-engine-collectives-in-nvidia-nccl-2-28/)
 
 ### 1.1 对称内存能力和对称窗口
 
@@ -89,11 +91,13 @@ comm->symmetricSupport = comm->isAllCudaP2p
 | 操作类型 | `ncclCeImplemented()` 放行 `AllGather`、`AlltoAll`、`Gather`、`Scatter`。例如 `AllReduce` 需要归约运算，此处没有相应的复制引擎实现。 |
 | CUDA 驱动 | `driverVersion >= 12050`，表示驱动报告 CUDA 12.5 或更高版本。批量复制接口另有 CUDA 12.8 的条件，见第 5 节。 |
 | 对称窗口能力 | `comm->symmetricSupport` 为真。初始化表达式为 `comm->isAllCudaP2p && ncclParamWinEnable() && ncclCuMemEnable()`，对应本拓扑组所有 rank 对的 CUDA 对等访问、启用窗口和启用虚拟内存功能。 |
-| 拓扑范围 | `comm->nNodes == 1`。这是 NCCL 根据拓扑分组计算的值。使用多节点 NVLink 时，同一个互连组的物理服务器拓扑会融合，被 NCCL 算成一个域时可满足该条件。跨多个域的通信器无法通过这一检查。 |
+| 拓扑范围 | `comm->nNodes == 1`。`initTransportsRank()` 按每个 rank 的 `topoRanks.ringRecv[0]` 分组计数。多节点 NVLink 下，拓扑融合输入可以来自整个互连组。应以初始化得到的 `comm->nNodes` 为准。官方 2.28.9 文档的支持范围是单一 NVLink 域，包括多节点 NVLink 域。 |
 | 两个缓冲区 | `sendWin` 与 `recvWin` 均可按本次调用的指针查到，且两个窗口都带 `NCCL_WIN_COLL_SYMMETRIC`。可通过 `ncclMemAlloc()` 分配、`ncclCommWindowRegister()` 注册，待窗口注册完成后发起集合通信。 |
 | 通信器策略 | `comm->config.CTAPolicy == NCCL_CTA_POLICY_ZERO`。通过 `ncclCommInitRankConfig()` 设置 `config.CTAPolicy`，或设置 `NCCL_CTA_POLICY=2`。初始化会用已设置的环境变量覆盖配置值。 |
 
-`Gather` 的非根 rank 在公共接口上可以不使用 `recvbuff`，`Scatter` 的非根 rank 可以不使用 `sendbuff`。复制引擎入口仍在每个 rank 上查找两侧窗口。若非根 rank 传入空指针，就无法通过该 rank 的窗口检查。打算走复制引擎时，各 rank 应使用一致的策略和对称窗口布局。
+`Gather` 的非根 rank 在公共接口注释中可以不使用 `recvbuff`，`Scatter` 的非根 rank 可以不使用 `sendbuff`。复制引擎分支却在**各 rank 本地**查找两个窗口，要求两边都命中。空指针无法命中窗口；若开启 `NCCL_CHECK_POINTERS`，还可能在 `ArgsCheck()` 处先被拒绝。`Gather` 的非根 rank 还会读取自身 `args->recvBuff` 相对 `recvWin->userPtr` 的位置，用来计算根 rank 的实际目标地址。所有 rank 都需要一致地进入同一条路径，不能把某个 rank 单独没命中窗口当作安全的整组回退。 [可选指针检查](../../src/misc/argcheck.cc#L10-L25) · [检查调用范围](../../src/misc/argcheck.cc#L71-L83) · [按 rank 选择路径](../../src/enqueue.cc#L2573-L2588) · [Gather 非根端寻址](../../src/ce_coll.cc#L565-L574)
+
+`ncclDevrFindWindow()` 判断传入的指针值是否落在一个已注册区间内，`ncclDevrGetLsaRankPtr()` 检查对端组内编号和 `offset`。这两个检查没有接收本次传输长度，因此窗口命中仅证明起始地址满足各自检查。各 rank 还要满足对称窗口的偏移约定，窗口范围应覆盖本次所访问的完整数据区间。 [本地窗口查找](../../src/dev_runtime.cc#L952-L964) · [远端地址检查](../../src/dev_runtime.cc#L1024-L1044) · [2.28.9 窗口与零线程块约定](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#window-registration)
 
 未进入复制引擎路径时，`AlltoAll`、`Gather`、`Scatter` 由 `p2pTaskAppend()` 展开成点对点收发任务。`AllGather` 进入 `collTaskAppend()`，由常规集合通信调度继续处理。
 
@@ -232,7 +236,7 @@ rank 1 构造出的完整清单如下。`[130, 131]` 等数值仅用于展示对
 
 ![图 5。复制清单经图捕获和版本分支选择 CUDA 的逐笔或批量接口，两者用同一笔源、目标地址和字节数执行显存复制。](ce-diagrams/05-cuda-copy-api-flow.svg)
 
-**图 5 · CUDA 接口分支。** 输入是图 3 的 `srcs[]`、`dsts[]`、`sizes[]`。图 5 标出怎样选逐笔或批量提交。提交后何时开始搬运，接着看图 4。[打开图 5 原图](ce-diagrams/05-cuda-copy-api-flow.svg)
+**图 5 · CUDA 接口分支。** 输入是图 3 的 `srcs[]`、`dsts[]`、`sizes[]`。图 5 标出怎样选逐笔或批量提交。按 CUDA stream 的执行语义区分提交与运行，接着看图 4。[打开图 5 原图](ce-diagrams/05-cuda-copy-api-flow.svg)
 
 | `ncclCeLaunchBatchOps()` 条件 | 哪个接口 | 四卡例中 rank 1 怎样提交 |
 | --- | --- | --- |
@@ -272,10 +276,10 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 | 时刻 | 在本例中实际发生什么 |
 | --- | --- |
 | **主机提交复制** | `ncclCeLaunchBatchOps()` 调用 `cudaMemcpyAsync(peerRecvBuff, srcPtr, 8, cudaMemcpyDeviceToDevice, stream)`。例如 rank 3 的 stream 还在运行前面的计算，rank 1 的主机可以已经从该复制调用返回，而 rank 1 的 stream 仍在等 rank 3 的就绪标记。 |
-| **复制引擎执行数据读写** | rank 1 的 stream 上前面的工作和就绪等待通过，CUDA 调度执行这笔复制，才从 rank 1 发送槽 `[3]` 读出 8 字节，写入 rank 3 接收槽 `[1]`。CUDA 图捕获时，复制在图执行阶段发生。 |
+| **CUDA 执行设备复制** | rank 1 的 stream 前序工作及就绪等待满足后，这笔复制才可以执行。提交的源是 rank 1 发送槽 `[3]`，目标是映射后的 rank 3 接收槽 `[1]`，长度为 8 字节。CUDA 图捕获时，复制在图执行阶段发生。 |
 | **接收方可以读完整结果** | rank 1 自己的复制完成后执行其完成通知。rank 3 的 stream 还要等其他来源 rank 的完成通知，整个接收缓冲区才可以供同一 stream 上排在后面的计算使用。 |
 
-API 返回可能早于或晚于硬件开始，应用可以依靠 stream 的先后关系组织依赖。CPU 侧若要等待通信完成，可在通信已提交之后调用 `cudaStreamSynchronize(stream)`。若消费计算在另一条 stream，可以在 rank 3 的通信 stream 尾部记录事件，让消费 stream 等待该事件。NCCL 的 `blocking=1` 用于组提交行为，这个例子中 CPU 上组提交完成后，GPU 上的通信操作仍可继续执行。 [CUDA 异步复制](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/api-sync-behavior.html) · [CUDA stream 和事件接口](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/group__CUDART__STREAM.html) · [NCCL 阻塞与非阻塞组提交](../../src/group.cc#L735-L745)
+主机 API 返回时间无法说明硬件具体何时开始搬运。应用可以依靠 stream 的先后关系组织依赖。CPU 侧若要等待通信完成，可在通信已提交之后调用 `cudaStreamSynchronize(stream)`。若消费计算在另一条 stream，可以在 rank 3 的通信 stream 尾部记录事件，让消费 stream 等待该事件。NCCL 的 `blocking=1` 用于组提交行为，这个例子中 CPU 上组提交完成后，GPU 上的通信操作仍可继续执行。 [CUDA 异步复制](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/api-sync-behavior.html) · [CUDA stream 和事件接口](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/group__CUDART__STREAM.html) · [NCCL 阻塞与非阻塞组提交](../../src/group.cc#L735-L745)
 
 <a id="figure-stream-sync-and-copy"></a>
 
@@ -304,4 +308,18 @@ API 返回可能早于或晚于硬件开始，应用可以依靠 stream 的先�
 | `Scatter` | `rootRank`，其他 rank 参与同步。 | `rootRank` 按目标 rank 选择不同发送段，写入各 rank 的接收缓冲区。见 [`ncclCeScatter()`](../../src/ce_coll.cc#L479-L534)。 |
 | `Gather` | 每个 rank。 | 每个 rank 将自己的数据写入 `rootRank` 的接收缓冲区，目标槽由来源 rank 编号确定。见 [`ncclCeGather()`](../../src/ce_coll.cc#L539-L584)。 |
 
-本文为对指定提交的静态源码分析。GPU 实际执行及性能未做实机测试。
+### 6.1 原地 `Scatter` 的目的偏移需要单独看
+
+`ncclCeScatter()` 的根 rank 若判定 `isInPlace` 为真，会跳过根本地复制。远端分支将 `dstPtr` 计算为 `myRecvBuff + dstRank * chunkBytes` 再取窗口内偏移；普通分支直接用 `myRecvBuff`。因此，上表的非原地寻址规则只适用于 `isInPlace == false`。 [两个分支的地址计算](../../src/ce_coll.cc#L496-L521)
+
+取 `rootRank=0`、`chunkBytes=8`、各 rank 均通过第 3 节的复制引擎准入检查，接收指针都在各自对应窗口的起点，窗口长度至少为 32 字节，且根 rank 按头文件的原地条件令 `recvBuff == sendBuff`。对 rank 3，普通分支提交的目标是对端接收窗口 `+0`，原地分支会提交到窗口 `+24`。公开头文件写的是每个 rank 接收到自己传入的 `recvbuff`。**在这个输入布局下，2.28.9 原地复制引擎分支计算的目标与接口注释给出的接收起点相差 24 字节。** 主机侧执行提取后的源码函数体、记录复制地址，得到同一差异。真实 CUDA 环境中的运行结果仍待实机验证。 [Scatter 接收与原地约定](../../src/nccl.h.in#L480-L491)
+
+## 7. 本次源码核查结果
+
+| 核查项 | 验证方法与结论 |
+| --- | --- |
+| 分支源码基线 | 与 `dbc86fd06e8b` 对比，本分析分支的差异位于文档和图示。通信实现以该提交源文件为准。 |
+| `AlltoAll` 算例与 CUDA 接口选择 | 提取 `ncclCeAlltoAll()`、`ncclCeLaunchBatchOps()`、`ncclDevrGetLsaRankPtr()` 等函数体，使用主机侧替身记录 CUDA 调用参数与同步提交。构建宏分别取 `12060`、`12080`、`13000`。对照了图捕获、驱动版本回退与批量接口条件，确认源 `+24 B`、目标窗口 `+4104 B`、长度 `8 B`，以及就绪同步、复制、完成同步的提交次序。 |
+| 其他边界 | 补明窗口资格检查覆盖的范围、`Gather` 与 `Scatter` 对参数的实际使用，以及上述原地 `Scatter` 偏移差异。 |
+
+主机侧对照只验证源码生成的地址、分支和调用顺序。CUDA 实际传输、复制引擎硬件编号、开始时间和性能属于实机验证。
