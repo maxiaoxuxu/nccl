@@ -1,0 +1,95 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="2425" viewBox="0 0 1200 2425" role="img" aria-labelledby="title desc">
+<title id="title">从 ncclAlltoAll() 到 cudaMemcpyAsync() 再到远端显存</title>
+<desc id="desc">NCCL 2.28.9 · 固定 rank 1 → rank 3 · 首次使用复制引擎 · 同一份 [130, 131] 共 8 B</desc>
+<defs><marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker><marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker></defs>
+<rect width="1200" height="2425" fill="#eff5fa"/>
+<g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
+<text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">从 ncclAlltoAll() 到 cudaMemcpyAsync() 再到远端显存</text>
+<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 固定 rank 1 → rank 3 · 首次使用复制引擎 · 同一份 [130, 131] 共 8 B</text>
+<rect x="36" y="111" width="1128" height="122" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="53" y="141" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">算例条件 · 这一条线固定走逐笔提交</text>
+<text x="53" y="170" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">4 个 rank 已注册窗口，配置 NCCL_CTA_POLICY_ZERO，使用阻塞式组提交和单 stream，无 CUDA 图捕获。</text>
+<text x="53" y="197" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">构建版本 CUDART_VERSION=12060，驱动报告 12080，满足复制引擎条件，但不进入 12.8 批量分支。</text>
+<rect x="36" y="260" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="285" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">1</text>
+<text x="88" y="285" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">主机收到 API 调用 · 从用户指针查窗口并保存任务</text>
+<rect x="36" y="306" width="1128" height="145" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="336" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">ncclAlltoAll() → ncclEnqueueCheck() → taskAppend()</text>
+<text x="53" y="365" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">collectives.cc:96–104 将 count=2、datatype=ncclInt32、sendbuff、recvbuff、comm、stream 放进 ncclInfo。</text>
+<text x="53" y="392" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">enqueue.cc:2575–2581 用 ncclDevrFindWindow() 查同一 comm 的 winSorted[]，取得 sendWin、recvWin。</text>
+<text x="53" y="419" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">通过复制引擎条件后，taskAppend() 调用 ceCollTaskAppend()。</text>
+<path d="M600 452V478" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="479" width="1128" height="145" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="509" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">ceCollTaskAppend() 保存 ncclTaskColl，再返回 ncclEnqueueCheck()</text>
+<text x="53" y="538" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">t-&gt;sendbuff / recvbuff / count / datatype / sendWin / recvWin 一并进入 collCeTaskQueue。</text>
+<text x="53" y="565" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">首次使用同时将初始化请求放入 ceInitTaskQueue。enqueue.cc:2655 随后调用 ncclGroupEndInternal()。</text>
+<text x="53" y="592" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">本例没有外层显式组。内部组结束后，主机进入 groupLaunch()。</text>
+<path d="M600 625V650" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="655" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="680" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">2</text>
+<text x="88" y="680" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">组提交创建计划 · 把同一份任务交给 ncclCeAlltoAll()</text>
+<rect x="36" y="701" width="1128" height="154" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="731" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">groupLaunch() 先处理首次同步初始化，再进入 doLaunches()</text>
+<text x="53" y="760" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ncclCommGroupRegisterSymmetric() 取出 ceInitTaskQueue 的任务，ncclCeInit() 分配并注册 ceSyncWin。</text>
+<text x="53" y="787" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">doLaunches() 调用 ncclLaunchPrepare()，把 task-&gt;count=2 变为 ceCollArgs-&gt;nElts=2。</text>
+<text x="53" y="814" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">同时写入 eltSize=4、sendBuff、recvBuff、sendWin、recvWin，并设置 plan-&gt;isCeColl=true。</text>
+<path d="M600 856V883" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="884" width="1128" height="144" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="914" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">ncclLaunchPrepare() 返回 doLaunches() → ncclLaunchCeColl() → ncclCeAlltoAll()</text>
+<text x="53" y="943" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">group.cc:304–309 选中 comm-&gt;cudaDev，用 plan-&gt;isCeColl 走 ncclLaunchCeColl()。</text>
+<text x="53" y="970" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:591–599 取 planner.streams-&gt;stream 与 plan-&gt;ceCollArgs。</text>
+<text x="53" y="997" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">args-&gt;func=ncclFuncAlltoAll，所以调用 ncclCeAlltoAll(comm, args, stream)。</text>
+<path d="M600 1029V1054" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="1060" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="1085" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">3</text>
+<text x="88" y="1085" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">准备一笔远端复制 · 把具体地址和字节数写进清单</text>
+<rect x="36" y="1106" width="1128" height="150" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="1136" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">ncclCeAlltoAll() 先分配清单，再调用 ncclMemOpSync() 排入就绪同步</text>
+<text x="53" y="1165" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:428–438，chunkBytes=2×4=8。清单容量 nRanks×nRanks=16，本例最终每 rank 填 4 项。</text>
+<text x="53" y="1192" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">r=2 时，dstRank=(1+2)%4=3，srcPtr=mySendBuff+3×8，指向本地发送槽 [3] 的 [130, 131]。</text>
+<text x="53" y="1219" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">来源是 rank 1，故目标接收槽是 [1]。它离接收窗口起点的 offset=4096+1×8=4104 B。</text>
+<path d="M600 1257V1283" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="1284" width="1128" height="145" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="1314" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">ncclDevrGetLsaRankPtr() → peerRecvBuff → batchOpsParams</text>
+<text x="53" y="1343" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:454–459，dev_runtime.cc:1043 用 rank 3 的映射区域、bigOffset 和 4104 算出可访问目标。</text>
+<text x="53" y="1370" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">返回后填 srcs[2]=srcPtr、dsts[2]=peerRecvBuff、sizes[2]=8。清单下标 2 来自循环追加顺序。</text>
+<text x="53" y="1397" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">继续完成全部 4 项，ncclCeAlltoAll() 在 ce_coll.cc:467 调用 ncclCeLaunchBatchOps()。</text>
+<path d="M600 1430V1457" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="1462" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="1487" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">4</text>
+<text x="88" y="1487" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">调用 CUDA · 在逐笔循环的 i=2 把这一项提交到同一条 stream</text>
+<rect x="36" y="1508" width="1128" height="155" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="1538" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">ncclCeLaunchBatchOps() → cudaMemcpyAsync()</text>
+<text x="53" y="1567" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">未捕获 CUDA 图，且编译版本 12060 &lt; 12080，进入 ce_coll.cc:349–357 的逐笔循环。</text>
+<text x="53" y="1594" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">i=2 从 params-&gt;dsts[2]、params-&gt;srcs[2]、params-&gt;sizes[2] 读出刚才的目标、源和长度。</text>
+<text x="53" y="1621" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">cudaMemcpyAsync(peerRecvBuff, srcPtr, 8, cudaMemcpyDeviceToDevice, stream)</text>
+<path d="M600 1664V1692" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="1693" width="1128" height="115" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="53" y="1723" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">ncclCeLaunchBatchOps() 返回 ncclCeAlltoAll()，继续排入完成同步</text>
+<text x="53" y="1752" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:470 再调用 ncclMemOpSync(comm, stream)。CUDA stream 中依次已有就绪同步、复制、完成同步。</text>
+<text x="53" y="1779" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">下半张图展示 GPU 实际执行的顺序。主机提交完成与远端数据写完是两个时刻。</text>
+<path d="M600 1810V1835" fill="none" stroke="#527188" stroke-width="2.3" stroke-dasharray="7 6" marker-end="url(#arrow)"/>
+<rect x="36" y="1842" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="1867" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">5</text>
+<text x="88" y="1867" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">GPU 按 stream 顺序执行 · 从本地显存读 8 B，写入远端显存</text>
+<rect x="36" y="1888" width="1128" height="108" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="53" y="1918" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">就绪条件满足后，CUDA 执行复制</text>
+<text x="53" y="1947" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 1 的复制命令使用同一条 stream，先通过跨 rank 就绪等待，再读取 srcPtr 并写 peerRecvBuff。</text>
+<path d="M600 1997V2025" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="2026" width="508" height="129" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="53" y="2056" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">源 · rank 1 本地显存</text>
+<text x="53" y="2085" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">sendBuff + 24 B，发送槽 [3]。</text>
+<text x="53" y="2112" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">读取两个 ncclInt32，即 [130, 131]。</text>
+<rect x="656" y="2026" width="508" height="129" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="673" y="2056" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">目标 · rank 3 远端显存</text>
+<text x="673" y="2085" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">窗口 + 4104 B，接收槽 [1]。</text>
+<text x="673" y="2112" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">收到相同的 8 B，即 [130, 131]。</text>
+<path d="M545 2091H653" fill="none" stroke="#21705c" stroke-width="4" marker-end="url(#data)"/>
+<text x="600" y="2077" font-size="19" font-weight="700" fill="#21705c" text-anchor="middle">8 B</text>
+<path d="M911 2157V2190H600V2213" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="2214" width="1128" height="137" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="53" y="2244" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">rank 3 等到所有参与者完成，再在后续 stream 工作中读取接收结果</text>
+<text x="53" y="2273" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 3 的接收槽 [1] 来自 rank 1 的直接写入，其它来源槽由其它 rank 写入。</text>
+<text x="53" y="2300" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">绿色箭头标出用户数据的 8 B 写入，完成同步等待的是各 rank 的标记。</text>
+</g>
+</svg>
