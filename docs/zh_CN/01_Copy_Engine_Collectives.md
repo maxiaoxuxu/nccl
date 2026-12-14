@@ -2,21 +2,37 @@
 
 本文对应 `v2.28.9-1`，源码基线为 [`dbc86fd06e8b`](https://github.com/maxiaoxuxu/nccl/commit/dbc86fd06e8b0c4517b95d8958a09ccacf9520c9)。分析覆盖从公开集合通信接口到 CUDA 复制提交的完整链路，示例数值从源码推导。
 
-## 1. 复制引擎负责什么
+## 1. 先看一笔复制涉及的三件事
 
-在这条路径上，**NCCL 的主机代码决定数据放到哪里，GPU 复制引擎负责把数据搬过去**。以 `ncclAlltoAll()` 为例，源 rank 先算出本地发送段和目标 rank 的接收槽，再通过 CUDA 提交一次设备到设备的复制。
+假设 rank 1 需要把自己显存里的两个 `int32` 整数 `[130, 131]` 发给 rank 3。`AlltoAll` 规定 rank 1 从自己的发送槽 `[3]` 取数据，rank 3 把数据放进自己的接收槽 `[1]`。两个槽里的数字分别表示目标 rank 和来源 rank。后文一直用这笔复制。
 
-| 概念 | 含义和作用 |
+| 概念 | 具体是什么意思 |
 | --- | --- |
-| 复制引擎（Copy Engine，源码简称 `CE`） | GPU 上执行数据复制的硬件。主机把复制操作提交到 CUDA stream。 |
-| 零线程块策略（`NCCL_CTA_POLICY_ZERO`） | CTA 指 CUDA 线程块。走该复制路径时，NCCL 通过 CUDA 复制接口搬运数据，省去为这笔通信启动 NCCL 搬运内核。计算内核可以继续使用流式多处理器，通信和计算仍可能共享显存与互连带宽。 |
-| 通信器、rank 和根 rank | `comm` 是这次通信的参与者集合。`comm->rank` 是本参与者的编号，`comm->nRanks` 是组内总数。`Gather` 和 `Scatter` 还用 `rootRank` 指定汇总方或分发方。 |
-| 对称内存窗口 | 各 rank 在通信器内注册相应的 GPU 内存。实际通信时，给各 rank 的对应指针要位于各自窗口的相同字节偏移。这样可以拿已知的本地偏移去计算对端地址。 |
-| 可直接读写的 rank 组（Load/Store Accessible team，源码简称 `LSA team`） | 组内 rank 的显存可通过 CUDA 对等访问映射。`ncclTeamLsa()` 给出组大小和本 rank 的组内编号。当复制路径通过 `comm->nNodes == 1` 的检查时，这个组覆盖整个通信器。 |
+| 对称内存能力 | 通信器有条件建立一套 GPU 显存地址映射，让 rank 1 能算出 rank 3 接收缓冲区的地址。这个能力由 `comm->symmetricSupport` 表示。实际可用的窗口由每个 rank 注册自己的缓冲区后建立。 |
+| 复制清单 | 主机上的三组数组。对第 `i` 笔复制，`srcs[i]` 存从哪读，`dsts[i]` 存往哪写，`sizes[i]` 存搬多少字节。这笔数据在显存里，CPU 填清单时只写地址和字节数。 |
+| 数据复制 | CUDA 收到复制命令后，GPU 复制引擎从 rank 1 的发送槽读取 8 字节，经 GPU 互连写到 rank 3 的接收槽。写进去的 8 字节就是 `[130, 131]` 的原始字节。 |
 
-例如，rank 1 的接收窗口从地址 `A` 开始，rank 3 的对应窗口从地址 `B` 开始。应用可以分别传 `A + 4096` 和 `B + 4096` 作为接收地址。NCCL 用相同的 `4096` 字节偏移，在 rank 1 所见的对端映射里找到 rank 3 的对应位置。
+复制引擎（Copy Engine，源码简称 `CE`）是 GPU 上执行数据搬运的硬件。`NCCL_CTA_POLICY_ZERO` 是零线程块策略，CTA 指 CUDA 线程块。这条路径由主机组织复制操作，数据搬运使用 CUDA 复制接口，省去为这一笔搬运启动 NCCL GPU 通信内核。
 
-参考 [NCCL 2.28.9 对称窗口与零线程块说明](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#zero-cta-optimization)、[对等访问与设备通信术语](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/deviceapi.html)、[`ncclDevrInitOnce()`](../../src/dev_runtime.cc#L57-L80) 和 [`ncclTeamLsa()`](../../src/nccl_device/core.cc#L20-L31)。
+### 1.1 对称内存能力和对称窗口
+
+在 `initTransportsRank()` 末尾，通信器保存下面的判断。
+
+```cpp
+comm->symmetricSupport = comm->isAllCudaP2p
+                      && ncclParamWinEnable()
+                      && ncclCuMemEnable();
+```
+
+- `isAllCudaP2p` 表示同一拓扑组的 GPU 之间满足源码检查的 CUDA 对等访问条件。对等访问让一张 GPU 可以直接访问映射到自己 CUDA 地址空间里的另一张卡的显存。
+- `ncclParamWinEnable()` 检查是否启用 NCCL 窗口功能。`ncclCuMemEnable()` 检查是否启用 CUDA 虚拟内存功能，NCCL 用它把显存分配映射到自己安排的虚拟地址。
+- `symmetricSupport` 是通信器能力。应用随后要用 `ncclCommWindowRegister(..., NCCL_WIN_COLL_SYMMETRIC)` 注册各 rank 对应的缓冲区，`taskAppend()` 才能根据实际传入的指针找到 `sendWin` 和 `recvWin`。
+
+**对称的是窗口布局和用来寻址的偏移。** 假设 rank 1 的接收窗口从本地指针 `A` 开始，rank 3 的接收窗口从本地指针 `B` 开始。两者各自调用 `ncclAlltoAll()` 时，接收缓冲区可以分别从 `A + 4096`、`B + 4096` 开始，这里的窗口内偏移都为 4096 字节。各 rank 的本地指针值和显存中的数据可以不同。发送缓冲区按同样的规则维护自己的窗口内偏移。
+
+注册带来两层地址关系。应用使用本地指针 `B` 访问 rank 3 的接收窗口，rank 1 则使用自己地址空间里映射到同一段 rank 3 显存的地址。接收窗口的 `userPtr` 记录本地窗口起点，`bigOffset` 记录该窗口在每个 rank 的虚拟地址区域中的共同位置。可直接读写的 rank 组（Load/Store Accessible team，源码简称 `LSA team`）给这套映射提供组内编号。在复制引擎的 `comm->nNodes == 1` 条件下，该组覆盖通信器的全部 rank。
+
+源码见 [能力赋值](../../src/init.cc#L1376-L1380)、[CUDA 对等访问检查](../../src/transport.cc#L76-L114)、[窗口成员赋值](../../src/dev_runtime.cc#L463-L496) 和 [可直接读写的 rank 组初始化](../../src/dev_runtime.cc#L57-L80)。对应的注册约定见 [NCCL 2.28.9 对称窗口说明](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#window-registration)。
 
 ## 2. 结构体和变量怎样串起来
 
@@ -55,47 +71,115 @@
 
 源码见 [选择与回退](../../src/enqueue.cc#L2545-L2613)、[版本与类型判断](../../src/ce_coll.cc#L82-L99)、[对称窗口能力赋值](../../src/init.cc#L1376-L1380)、[拓扑分组](../../src/init.cc#L1093-L1110)、[多节点 NVLink 拓扑融合](../../src/graph/topo.cc#L1492-L1529)、[环境变量覆盖](../../src/init.cc#L1745-L1750) 和 [公共接口的缓冲区约定](../../src/nccl.h.in#L452-L492)。
 
-## 4. 从接口到提交的函数链
+## 4. 一次调用如何走到 `ncclCeAlltoAll()`
+
+先注册应用缓冲区，再发起通信。两个动作都经过组调度，分别完成**建立窗口映射**和**提交本次通信**。
 
 ```mermaid
 flowchart TD
-    A["ncclAlltoAll → ncclEnqueueCheck"] --> B{"taskAppend 检查通过？"}
-    B -->|否| C["创建常规通信任务"]
-    B -->|是| D["ceCollTaskAppend 加入 collCeTaskQueue"]
-    D --> E{"需要首次初始化？"}
-    E -->|是| F["登记 ceInitTaskQueue 任务"]
-    F --> G["组提交时调用 ncclCeInit"]
-    E -->|否| H["ncclLaunchPrepare 生成计划"]
-    G --> H
+    A["ncclCommWindowRegister 登记用户缓冲区"] --> B["对称注册组建立对端显存映射"]
+    B --> C["ncclAlltoAll 构造 ncclInfo"]
+    C --> D{"taskAppend 找到窗口且满足条件？"}
+    D -->|否| E["创建常规通信任务"]
+    D -->|是| F["ceCollTaskAppend 保存任务"]
+    F --> G["组提交时按需初始化通知窗口"]
+    G --> H["ncclLaunchPrepare 生成复制计划"]
     H --> I["doLaunches 调用 ncclLaunchCeColl"]
-    I --> J["ncclCeAlltoAll 构造复制清单"]
-    J --> K["同步就绪 → 提交复制 → 同步完成"]
+    I --> J["ncclCeAlltoAll 排入同步和复制"]
 ```
 
-1. **注册应用缓冲区。** `ncclCommWindowRegister()` 把用户注册请求放进对称注册队列。`ncclDevrWindowRegisterInGroup()` 获取 CUDA 分配句柄，`symMemoryMapLsaTeam()` 交换各 rank 的句柄，并通过 `cuMemMap()` 和 `cuMemSetAccess()` 将这些显存映射进每个 rank 可访问的地址空间。之后，同一个窗口在不同 rank 的区域内可以按相同的 `bigOffset` 寻址。 [窗口注册](../../src/dev_runtime.cc#L578-L631) · [对端映射](../../src/dev_runtime.cc#L147-L197)
-2. **登记复制任务和首次初始化任务。** `ncclEnqueueCheck()` 校验调用参数，`taskAppend()` 选择路径。首次走复制路径时，`ceCollTaskAppend()` 将初始化任务登记到 `ceInitTaskQueue`，将通信任务登记到 `collCeTaskQueue`。`groupLaunch()` 先运行 `ncclCommGroupRegisterSymmetric()`，后者调用 `ncclCeInit()`。没有外层显式分组时，公开接口内部的 `ncclGroupEndInternal()` 触发组提交。 [入队入口](../../src/enqueue.cc#L2497-L2542) · [组提交触发点](../../src/enqueue.cc#L2620-L2658) · [初始化任务消费](../../src/group.cc#L223-L251) · [组提交顺序](../../src/group.cc#L539-L605)
-3. **为同步通知分配内存。** `ncclCeInit()` 按 `2 * alignUp(comm->nRanks * sizeof(uint32_t), 16)` 请求显存并注册 `ceSyncWin`。`baseUCSymReadyOffset = 0`，`baseUCSymComplOffset` 是按 16 字节向上对齐后的第一组大小。四个 rank 时每组占 16 字节，请求总大小为 32 字节。每组的第 `r` 项接收来自 rank `r` 的同步通知。 [同步窗口初始化](../../src/ce_coll.cc#L23-L48)
-4. **生成计划并选择提交函数。** `doLaunches()` 先调用 `ncclLaunchPrepare()`，把队列中每项复制任务变成一个 `isCeColl` 计划。`uploadWork()` 对该计划提前返回。随后 `doLaunches()` 调用 `ncclLaunchCeColl()`，后者按操作种类分派，并用 `comm->planner.streams->stream` 提交同步与复制操作。 [计划生成](../../src/enqueue.cc#L1417-L1503) · [工作描述上传](../../src/enqueue.cc#L1151-L1155) · [提交函数选择](../../src/group.cc#L259-L319) · [操作分派](../../src/ce_coll.cc#L589-L609)
-5. **回收资源。** 每次操作提交后，具体集合通信函数调用 `ncclCeFreeBatchOpsParams()` 释放主机侧复制清单。通信器释放时，`commFree()` 调用 `ncclCeFinalize()`，注销和释放通信器持有的同步窗口。 [复制清单回收](../../src/ce_coll.cc#L264-L272) · [通信器释放](../../src/init.cc#L237-L248) · [同步窗口释放](../../src/ce_coll.cc#L56-L79)
+### 4.1 注册阶段建立远端地址
 
-## 5. 跟着 `AlltoAll` 算一次远端地址
+1. `ncclCommWindowRegister()` 将 `userPtr`、`userSize` 和 `winFlags` 放进 `regTaskQueue`。分组处理到 `ncclCommGroupRegisterSymmetric()` 时，它取出任务并调用 `ncclDevrWindowRegisterInGroup()`。
+2. `ncclDevrWindowRegisterInGroup()` 找到 `userPtr` 属于哪块 CUDA 分配，保留该分配的句柄。首次映射该分配时，`symMemoryObtain()` 在虚拟区域内为它确定偏移，再调用 `symMemoryMapLsaTeam()`。
+3. `symMemoryMapLsaTeam()` 让组内各 rank 交换分配句柄。在以 `lsaFlatBase` 为起点的虚拟地址区里，每个 rank 分得步长为 `bigSize` 的区域。`cuMemMap()` 将对应的显存分配映射到各 rank 的区域，`cuMemSetAccess()` 设置本 GPU 的读写权限。这里交换的是句柄，实际的用户数据复制在后面的 CUDA stream 上进行。
+4. `symWindowCreate()` 记录 `userPtr`、`size`、`winFlags` 和 `bigOffset`。`bigOffset` 等于显存分配在每 rank 虚拟区域内的偏移，再加上窗口在这块分配内的偏移。随后传入位于窗口内的指针，`ncclDevrFindWindow()` 就能查到这个描述。
 
-假设有 4 张卡，每个 rank 给每个目标发送 `count = 1024` 个 `ncclBfloat16` 元素。`chunkBytes = nElts * eltSize = 1024 × 2 = 2048` 字节。下面只看 rank 1 发给 rank 3 的一笔复制，并设 `recvBuff` 指向接收窗口起始地址。
+源码见 [注册请求入队](../../src/dev_runtime.cc#L890-L921)、[处理注册请求](../../src/group.cc#L223-L235)、[获取显存分配](../../src/dev_runtime.cc#L578-L631)、[取得分配偏移](../../src/dev_runtime.cc#L360-L398)、[映射对端显存](../../src/dev_runtime.cc#L147-L197) 和 [按指针查窗口](../../src/dev_runtime.cc#L952-L964)。
 
-| 源码逻辑 | 算出的值及含义 |
+### 4.2 集合通信阶段将参数交给复制函数
+
+| 调用点 | 读了什么 | 写到哪里或者调用谁 |
+| --- | --- | --- |
+| `ncclAlltoAll()` | 用户的 `sendbuff`、`recvbuff`、`count`、`datatype`、`comm`、`stream`。 | 构造 `ncclInfo info`，其中 `info.coll = ncclFuncAlltoAll`，把 `&info` 交给 `ncclEnqueueCheck()`。 |
+| `ncclEnqueueCheck()` → `taskAppend()` | 校验通信器与调用参数。用两个缓冲区指针查窗口，检查窗口标志、拓扑、策略和操作支持。 | 条件成立时调用 `ceCollTaskAppend(comm, info, sendWin, recvWin, opDev)`。 |
+| `ceCollTaskAppend()` | 读取 `info` 中的指针、元素数量、类型和操作种类，接收两个窗口描述。 | 保存至 `ncclTaskColl` 对象，加入 `comm->planner.collCeTaskQueue`。并通过 `ncclPlannerSetCapturingGraph()` 记录传进来的 stream。首次走复制路径还会向 `ceInitTaskQueue` 加入一个初始化任务。 |
+| `ncclGroupEndInternal()` → `groupLaunch()` | 等最外层组结束后才处理已入队的工作。没有显式外层组时，`ncclEnqueueCheck()` 自己结束内部组。 | 首次使用时，`ncclCommGroupRegisterSymmetric()` 先处理 `ncclCeInit()`，随后 `groupLaunch()` 进入 `doLaunches()`。 |
+| `doLaunches()` → `ncclLaunchPrepare()` | 从 `collCeTaskQueue` 取出 `ncclTaskColl`。 | 写入 `plan->ceCollArgs`，其中 `nElts = task->count`，`eltSize = ncclTypeSize(task->datatype)`，并复制 `sendBuff`、`recvBuff`、`sendWin`、`recvWin`。计划标记为 `isCeColl = true`，放入 `planQueue`。 |
+| `doLaunches()` → `ncclLaunchCeColl()` | 取出当前计划，检查 `isCeColl`。 | 调用 `ncclLaunchCeColl()`。它用 `plan->ceCollArgs->func` 分派到 `ncclCeAlltoAll()`，用 `comm->planner.streams->stream` 取得提交用的 stream。 |
+
+首次初始化时，`ncclCeInit()` 专门为通知标记分配和注册 `ceSyncWin`。它按 `2 * alignUp(comm->nRanks * sizeof(uint32_t), 16)` 请求显存。4 个 rank 时，每组 16 字节，合计请求 32 字节。每组的第 `r` 项接收来自 rank `r` 的通知。用户数据的 `sendWin` 和 `recvWin` 来自此前的应用缓冲区注册。
+
+操作提交后，`ncclCeFreeBatchOpsParams()` 回收主机上的复制清单。通信器释放时，`commFree()` 调用 `ncclCeFinalize()` 注销并释放通信器持有的同步窗口。
+
+源码见 [接口封装](../../src/collectives.cc#L94-L105)、[条件选择](../../src/enqueue.cc#L2572-L2588)、[登记 stream](../../src/enqueue.cc#L2340-L2366)、[复制任务入队](../../src/enqueue.cc#L2497-L2542)、[组提交顺序](../../src/group.cc#L539-L605)、[同步窗口初始化](../../src/ce_coll.cc#L23-L48)、[计划赋值](../../src/enqueue.cc#L1438-L1454)、[提交函数选择](../../src/group.cc#L288-L319)、[分派到具体操作](../../src/ce_coll.cc#L589-L609) 和 [同步资源回收](../../src/ce_coll.cc#L56-L79)。
+
+## 5. 跟着 `ncclCeAlltoAll()` 搬运两个整数
+
+假设四个 rank 都传 `count = 2`、`datatype = ncclInt32`，并且通信使用独立的发送和接收缓冲区。每一对发送方和接收方之间有两个元素，`chunkBytes = args->nElts * args->eltSize = 2 × 4 = 8` 字节。各 rank 的 `recvBuff` 都位于各自接收窗口起点之后 `4096` 字节。
+
+### 5.1 rank 1 如何定位发送槽和接收槽
+
+下面按源码保留地址相关的语句，错误处理及本地复制分支见原函数。
+
+```cpp
+int dstRank = (comm->rank + r) % comm->nRanks;
+uint8_t* srcPtr = mySendBuff + dstRank * chunkBytes;
+uint8_t* dstPtr = myRecvBuff + comm->rank * chunkBytes;
+
+// 远端分支
+offset = dstPtr - (uint8_t*)args->recvWin->userPtr;
+ncclDevrGetLsaRankPtr(comm, args->recvWin, offset, dstRank, &peerRecvBuff);
+```
+
+| 代码里的量 | rank 1 发往 rank 3 时的值 |
 | --- | --- |
-| `dstRank = (comm->rank + r) % comm->nRanks` | rank 1 依次处理 `1`、`2`、`3`、`0`。本笔的 `dstRank` 为 `3`。 |
-| `srcPtr = mySendBuff + dstRank * chunkBytes` | 从 rank 1 的发送缓冲区偏移 `6144` 字节处取数。发送缓冲区按**目标 rank** 排列。 |
-| `dstPtr = myRecvBuff + comm->rank * chunkBytes` | 在本地接收窗口里定位偏移 `2048` 字节的槽。接收缓冲区按**来源 rank** 排列，因此发给哪个目标都使用来源 rank 1 的槽位编号。 |
-| `offset = dstPtr - recvWin->userPtr` | 本例为 `2048`。若 `recvBuff` 自身已位于窗口中段，这里也计入它到窗口起始地址的距离。 |
-| `ncclDevrGetLsaRankPtr(..., offset, dstRank, &peerRecvBuff)` | 计算 `lsaFlatBase + dstRank * bigSize + recvWin->bigOffset + offset`，指向 rank 3 的接收槽 `[1]`。 |
-| `srcs[numOps]`、`dsts[numOps]`、`sizes[numOps]` | 依次存入 `srcPtr`、`peerRecvBuff`、`2048`，再增加 `numOps`。 |
+| `dstRank` | `r = 2` 时得到 `(1 + 2) % 4 = 3`。 |
+| `srcPtr` | `mySendBuff + 3 × 8`，即 rank 1 的发送槽 `[3]`，起点偏移 `24` 字节，内容为 `[130, 131]`。 |
+| `dstPtr` | `myRecvBuff + 1 × 8`。这里先用 rank 1 的本地接收缓冲区确定来源槽 `[1]` 的位置。 |
+| `offset` | `dstPtr - recvWin->userPtr = 4096 + 8 = 4104` 字节。`4096` 来自应用指针在窗口里的偏移，`8` 来自槽号和数据段长度。 |
+| `peerRecvBuff` | `lsaFlatBase + 3 × bigSize + recvWin->bigOffset + 4104`。前三项定位到 rank 1 可访问的 rank 3 接收窗口映射，`4104` 再定位到该窗口中 rank 3 的接收槽 `[1]`。 |
 
-所以每个 rank 实际提交 4 笔复制，包括 1 笔本地复制和 3 笔远端复制。`ncclCeAlltoAll()` 分配清单时预留 `nRanks * nRanks` 项，循环仍只追加本 rank 的 `nRanks` 项。这里的 `chunkBytes` 代表一对源和目标之间的数据段长度。
+指针加法按字节进行，因为 `mySendBuff` 和 `myRecvBuff` 是 `uint8_t*`。`ncclDevrGetLsaRankPtr()` 写入 `peerRecvBuff` 的是对端地址，这个时候 rank 3 的接收槽还没有被本次复制写入。
 
-源码见 [`ncclCeAlltoAll()`](../../src/ce_coll.cc#L424-L474) 和 [远端指针公式](../../src/dev_runtime.cc#L1024-L1044)。
+### 5.2 rank 1 如何填写复制清单
 
-### 5.1 数据复制前后怎样同步
+在远端分支，`ncclCeAlltoAll()` 将上述指针和字节数写进 `batchOpsParams`。
+
+```cpp
+batchOpsParams.srcs[batchOpsParams.numOps] = (void*)srcPtr;
+batchOpsParams.dsts[batchOpsParams.numOps] = (void*)peerRecvBuff;
+batchOpsParams.sizes[batchOpsParams.numOps] = chunkBytes;
+batchOpsParams.numOps++;
+```
+
+rank 1 构造出的完整清单如下。`[130, 131]` 等数值仅用于展示对应源槽中的数据内容，清单存的是源地址、目标地址和长度。
+
+| 下标 `i` | `srcs[i]` 指向的位置 | `dsts[i]` 指向的位置 | `sizes[i]` |
+| --- | --- | --- | --- |
+| `0` | rank 1 发送槽 `[1]`，内容 `[110, 111]` | rank 1 接收槽 `[1]` | `8` 字节 |
+| `1` | rank 1 发送槽 `[2]`，内容 `[120, 121]` | rank 2 接收槽 `[1]` | `8` 字节 |
+| `2` | rank 1 发送槽 `[3]`，内容 `[130, 131]` | rank 3 接收槽 `[1]` | `8` 字节 |
+| `3` | rank 1 发送槽 `[0]`，内容 `[100, 101]` | rank 0 接收槽 `[1]` | `8` 字节 |
+
+`ncclCeInitBatchOpsParams()` 以 `nRanks * nRanks` 作为分配容量，同一 rank 的循环只填 `nRanks` 笔。本例容量为 16，`numOps` 最终为 4。这三个数组是主机临时数据，由 `ncclCeLaunchBatchOps()` 读取。批量接口中表格下标定义参数的对应关系，批次内部的物理执行顺序由 CUDA 决定。
+
+### 5.3 哪条语句提交实际搬运
+
+`ncclCeAlltoAll()` 调用 `ncclCeLaunchBatchOps(comm, &batchOpsParams, stream)`。以逐笔路径为例，循环到 `i = 2` 会把这一笔的三个参数交给 CUDA。下方省略了返回值检查。
+
+```cpp
+cudaMemcpyAsync(params->dsts[i], params->srcs[i], params->sizes[i],
+                cudaMemcpyDeviceToDevice, stream);
+```
+
+CUDA 在 stream 执行到这一笔时，从 rank 1 的发送槽 `[3]` 读 8 字节，将同样的字节写入 rank 3 的接收槽 `[1]`。rank 1 的发送段仍保有原来的数据。四个 rank 都完成发送后，rank 3 的接收槽 `[0..3]` 按来源排列成 `[30, 31]`、`[130, 131]`、`[230, 231]`、`[330, 331]`。这里的数据复制指显存之间的实际读写，复制清单的创建和填充发生在更早的主机代码里。
+
+`ncclCeAlltoAll()` 先向 stream 提交就绪同步，再在主机上填清单、提交数据复制，最后向 stream 提交完成同步。主机可以继续组织清单，stream 要等就绪条件满足才执行复制。结果可由同一 stream 中排在完成同步之后的 GPU 工作使用。
+
+源码见 [分配复制清单](../../src/ce_coll.cc#L237-L257)、[远端地址函数](../../src/dev_runtime.cc#L1024-L1044)、[装填清单和提交顺序](../../src/ce_coll.cc#L424-L470)、[逐笔复制接口](../../src/ce_coll.cc#L349-L361) 和 [CUDA 12.8 批量复制接口](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/group__CUDART__MEMORY.html)。
+
+### 5.4 数据复制前后怎样同步
 
 四种实现都在实际复制前后调用 `ncclMemOpSync()`。复制前要等所有 rank 的 stream 到达就绪点，复制后要等所有 rank 的相关写入结束，再允许后续 stream 操作消费接收缓冲区。
 
@@ -121,7 +205,7 @@ sequenceDiagram
 
 源码见 [单播、多播与批量流内存操作](../../src/ce_coll.cc#L101-L235)。另见 [CUDA 流内存操作说明](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-driver-api/group__CUDA__MEMOP.html)。
 
-### 5.2 CUDA 怎样提交复制清单
+### 5.5 CUDA 怎样提交复制清单
 
 | 执行条件 | `ncclCeLaunchBatchOps()` 的提交方式 |
 | --- | --- |
