@@ -29,14 +29,14 @@
 <path d="M912 518V570" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <text x="934" y="552" font-size="18" font-weight="700" fill="#21705c" text-anchor="start">是</text>
 <rect x="660" y="571" width="504" height="143" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
-<text x="677" y="601" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">cudaMemcpyBatchAsync()</text>
+<text x="677" y="601" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">调用 cudaMemcpyBatchAsync()</text>
 <text x="677" y="630" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:306–348</text>
 <text x="677" y="657" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">同一次调用传入 dsts[]、srcs[]、sizes[]、numOps。</text>
 <text x="677" y="684" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">本例无中间同步，一次提交全部 4 项。</text>
 <path d="M675 460H586V636H533" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <text x="598" y="439" font-size="18" font-weight="700" fill="#8b4a10" text-anchor="start">否</text>
 <rect x="36" y="596" width="492" height="118" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
-<text x="53" y="626" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">cudaMemcpyAsync() · 未捕获的版本回退</text>
+<text x="53" y="626" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">调用 cudaMemcpyAsync() · 版本回退</text>
 <text x="53" y="655" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:349–361</text>
 <text x="53" y="682" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">循环 i=0…3，每项提交一次设备到设备复制。</text>
 <path d="M278 715V756H599V779" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>

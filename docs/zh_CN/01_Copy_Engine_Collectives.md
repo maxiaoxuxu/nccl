@@ -8,11 +8,13 @@
 
 <a id="figure-api-to-device-copy"></a>
 
-![总图。从 ncclAlltoAll API 查找窗口、生成任务与计划，到 ncclCeAlltoAll 计算第 2 项，通过 cudaMemcpyAsync 向 rank 3 写入 8 字节。](ce-diagrams/00-api-to-device-copy.svg)
+![总图。逐行标出调用方与被调用方、函数返回到谁、复制参数交给谁，以及 rank 1 到 rank 3 的显存写入。](ce-diagrams/00-api-to-device-copy.svg)
 
 **总图算例。** 四卡、每个进程管理一个 rank，用户窗口已完成注册。首次使用复制引擎，阻塞式组提交、没有显式外层组、单用户 stream、没有 CUDA 图捕获。假设 `CUDART_VERSION=12060`、`driverVersion=12080`，便可沿同一条分支读到 `cudaMemcpyAsync()`。整张图只跟踪 rank 1 发给 rank 3 的 `[130, 131]`，共 8 字节。[打开总图原图](ce-diagrams/00-api-to-device-copy.svg)
 
-图中的函数通过返回和调用相接。`taskAppend()` 返回 `ncclEnqueueCheck()` 后，后者才执行 `ncclGroupEndInternal()`。`ncclLaunchPrepare()` 返回 `doLaunches()` 后，后者才根据 `plan->isCeColl` 调用 `ncclLaunchCeColl()`。最后 `ncclCeLaunchBatchOps()` 返回 `ncclCeAlltoAll()`，后者才在同一 stream 上排入完成同步。 [接口内部组结束](../../src/enqueue.cc#L2620-L2658) · [组调度与提交](../../src/group.cc#L268-L315) · [数据复制与完成同步](../../src/ce_coll.cc#L424-L470)
+**每行从左往右，从上往下读执行顺序。** 蓝色「调用」行左边是调用方，右边是被调用函数。「回调」行也表示一次函数调用，途径是任务中的 `job->func(job)`。灰色虚线「返回」表示恢复右侧调用方的执行，橙色虚线「传参」用于指针和值的传递，绿色「写入 8 B」表示 GPU 显存之间的实际搬运。
+
+三个容易读反的地方已经在图中拆成「返回」与「调用」两行。`taskAppend()` 返回 `ncclEnqueueCheck()` 后，由 `ncclEnqueueCheck()` 调用 `ncclGroupEndInternal()`。`ncclLaunchPrepare()` 返回 `doLaunches()` 后，由 `doLaunches()` 调用 `ncclLaunchCeColl()`。`ncclCeLaunchBatchOps()` 返回 `ncclCeAlltoAll()` 后，由 `ncclCeAlltoAll()` 排入完成同步。 [接口内部组结束](../../src/enqueue.cc#L2620-L2658) · [组调度与提交](../../src/group.cc#L268-L315) · [数据复制与完成同步](../../src/ce_coll.cc#L424-L470)
 
 | 读到哪张图 | 沿这条线跟什么 |
 | --- | --- |
@@ -145,14 +147,14 @@ ncclAlltoAll(sendBase, recvbuff, 2, ncclInt32, comm, stream);
 
 ![图 2。从 ncclAlltoAll 到 ncclCeAlltoAll 的函数调用流程，标出资格判定、首次初始化、计划选择和各级任务字段。](ce-diagrams/02-function-call-flow.svg)
 
-**图 2 · 函数调用与参数流。** 图顶的 `A+4096` 与 `winSorted[]` 记录来自图 1。先看 `taskAppend()` 如何把数据指针查成 `sendWin`、`recvWin`，再看复制条件如何判断，再沿 `ncclTaskColl` 看到具体参数怎样写进 `plan->ceCollArgs`。首次操作从 `ceInitTaskQueue` 绕到 `ncclCeInit()`，后续操作直接沿已初始化的路径进入 `doLaunches()`。图底的 `nElts=2` 和 `eltSize=4 B` 接给图 3 使用。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
+**图 2 · 函数调用与参数流。** 图顶的 `A+4096` 与 `winSorted[]` 记录来自图 1。先看 `taskAppend()` 如何把数据指针查成 `sendWin`、`recvWin`，再看复制条件如何判断，再沿 `ncclTaskColl` 看到具体参数怎样写进 `plan->ceCollArgs`。图中的虚线明确标出 `ncclLaunchPrepare()` 返回 `doLaunches()`，提交函数由 `doLaunches()` 调用。首次操作从 `ceInitTaskQueue` 绕到 `ncclCeInit()`，后续操作直接沿已初始化的路径进入 `doLaunches()`。图底的 `nElts=2` 和 `eltSize=4 B` 接给图 3 使用。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
 
 | 调用点 | 读了什么 | 写到哪里或者调用谁 |
 | --- | --- | --- |
 | `ncclAlltoAll()` | 用户的 `sendbuff`、`recvbuff`、`count`、`datatype`、`comm`、`stream`。 | 构造 `ncclInfo info`，其中 `info.coll = ncclFuncAlltoAll`，把 `&info` 交给 `ncclEnqueueCheck()`。 |
 | `ncclEnqueueCheck()` → `taskAppend()` | 校验通信器与参数。`ncclDevrFindWindow()` 用两个实际数据指针查询第 4.1 节登记的 `winSorted[]`，返回 `sendWin`、`recvWin`。 | 检查窗口标志、拓扑、策略及操作支持后，调用 `ceCollTaskAppend(comm, info, sendWin, recvWin, opDev)`。 |
 | `ceCollTaskAppend()` | 读取 `info` 中的指针、元素数量、类型和操作种类，接收两个窗口描述。 | 保存至 `ncclTaskColl` 对象，加入 `comm->planner.collCeTaskQueue`。并通过 `ncclPlannerSetCapturingGraph()` 记录传进来的 stream。首次走复制路径还会向 `ceInitTaskQueue` 加入一个初始化任务。 |
-| `ncclGroupEndInternal()` → `groupLaunch()` | 等最外层组结束后才处理已入队的工作。没有显式外层组时，`ncclEnqueueCheck()` 自己结束内部组。 | 首次使用时，`ncclCommGroupRegisterSymmetric()` 先处理 `ncclCeInit()`，随后 `groupLaunch()` 进入 `doLaunches()`。 |
+| `ncclGroupEndInternal()` → `groupLaunch()` | 等最外层组结束后才处理已入队的工作。没有显式外层组时，`ncclEnqueueCheck()` 自己结束内部组。 | 首次使用时，`ncclCommGroupRegisterSymmetric()` 先处理 `ncclCeInit()`，随后 `groupLaunch()` 调用 `doLaunches()`。 |
 | `doLaunches()` → `ncclLaunchPrepare()` | 从 `collCeTaskQueue` 取出 `ncclTaskColl`。 | 写入 `plan->ceCollArgs`，其中 `nElts = task->count`，`eltSize = ncclTypeSize(task->datatype)`，并复制 `sendBuff`、`recvBuff`、`sendWin`、`recvWin`。计划标记为 `isCeColl = true`，放入 `planQueue`。 |
 | `doLaunches()` → `ncclLaunchCeColl()` | 取出当前计划，检查 `isCeColl`。 | 调用 `ncclLaunchCeColl()`。它用 `plan->ceCollArgs->func` 分派到 `ncclCeAlltoAll()`，用 `comm->planner.streams->stream` 取得提交用的 stream。 |
 

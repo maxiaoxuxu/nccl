@@ -55,18 +55,19 @@
 <text x="395" y="1099" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">保存 baseUCSymReadyPtr、baseUCSymComplPtr，ceSeqNum 从 0 起。</text>
 <path d="M927 1128V1140H600V1163" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <rect x="36" y="1164" width="1128" height="146" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
-<text x="53" y="1194" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">doLaunches() → ncclLaunchPrepare() → planQueue</text>
+<text x="53" y="1194" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">doLaunches() 调用 ncclLaunchPrepare() · 后者将计划放入 planQueue</text>
 <text x="53" y="1223" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">从 collCeTaskQueue 取 task，设置 plan-&gt;isCeColl = true，并分配 plan-&gt;ceCollArgs。</text>
 <text x="53" y="1250" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">task-&gt;count → nElts=2，ncclTypeSize(task-&gt;datatype) → eltSize=4 B。</text>
 <text x="53" y="1277" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">task-&gt;sendbuff / recvbuff / sendWin / recvWin → ceCollArgs 中对应成员，再将 plan 放入 planQueue。</text>
-<path d="M600 1311V1341" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<path d="M600 1311V1341" fill="none" stroke="#527188" stroke-width="2.3" stroke-dasharray="7 6" marker-end="url(#arrow)"/>
+<text x="620" y="1334" font-size="16" font-weight="700" fill="#425e73" text-anchor="start">返回 doLaunches()</text>
 <rect x="36" y="1342" width="1128" height="120" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
 <text x="53" y="1372" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">doLaunches() → ncclLaunchKernelBefore_NoUncapturedCuda() → uploadWork()</text>
 <text x="53" y="1401" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">发现 plan-&gt;isCeColl 为真，uploadWork() 提前返回。doLaunches() 选择 ncclLaunchCeColl(comm, plan)。</text>
 <text x="53" y="1428" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">ncclLaunchCeColl() 从 planner.streams-&gt;stream 拿提交用的 stream，读取 plan-&gt;ceCollArgs。</text>
 <path d="M600 1463V1494" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <rect x="36" y="1495" width="1128" height="144" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
-<text x="53" y="1525" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">ncclLaunchCeColl() → ncclCeAlltoAll(comm, args, stream)</text>
+<text x="53" y="1525" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">ncclLaunchCeColl() 调用 ncclCeAlltoAll(comm, args, stream)</text>
 <text x="53" y="1554" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">args-&gt;func 为 ncclFuncAlltoAll，进入 ncclCeAlltoAll()。先提交就绪同步，再构造复制清单。</text>
 <text x="53" y="1581" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">args-&gt;nElts × args-&gt;eltSize = 2 元素 × 4 B/元素 = 8 B，即每对源和目标之间的一段数据。</text>
 <text x="53" y="1608" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">具体的 GPU 地址和 8 B 的去向见第 5 节图。</text>
