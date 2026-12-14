@@ -4,7 +4,7 @@
 
 ## 读图顺序
 
-四张图共用一个四卡 `AlltoAll` 算例。固定追踪 rank 1 的 `[130, 131]`，共 8 字节，最后写入 rank 3 的接收槽 `[1]`。先看变量如何从一个函数传给下一个，再用同样的值算一遍显存地址。点击文中原图链接可以放大阅读。
+五张图共用一个四卡 `AlltoAll` 算例。固定追踪 rank 1 的 `[130, 131]`，共 8 字节，最后写入 rank 3 的接收槽 `[1]`。先看变量如何从一个函数传给下一个，再用同样的值算一遍显存地址。点击文中原图链接可以放大阅读。
 
 | 读到哪张图 | 沿这条线跟什么 |
 | --- | --- |
@@ -12,6 +12,7 @@
 | [图 2 · 函数调用流程](#figure-function-call-flow) | 从公开接口进入 `taskAppend()`，沿首次初始化与回退分支，追 `ncclInfo`、`ncclTaskColl` 和 `ceCollArgs`。 |
 | [图 3 · 数据与地址放大图](#figure-alltoall-byte-flow) | 从发送槽 `[3]` 追到 `srcs[2]`、`dsts[2]`、`sizes[2]`，再看 GPU 把 8 字节写到哪一格。 |
 | [图 4 · stream 同步与执行](#figure-stream-sync-and-copy) | 辨认主机提交、GPU 等待、GPU 实际复制，以及何时能使用接收结果。 |
+| [图 5 · CUDA 复制接口选择](#figure-cuda-copy-api) | 看图捕获和版本条件如何选择 `cudaMemcpyAsync()` 或 `cudaMemcpyBatchAsync()`，追踪复制清单第 2 项怎样交给 CUDA。 |
 
 图的画法参考 [2.12.12 分支第 14 章的同一片数据逐层放大图](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/nccl-2.12.12-codex/docs/zh_CN/proxy-data-diagrams/data-slicing-hierarchy.svg)。
 
@@ -86,7 +87,7 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 ## 4. 一次调用如何走到 `ncclCeAlltoAll()`
 
-先注册应用缓冲区，再发起通信。两个动作都经过组调度，分别完成**建立窗口映射**和**提交本次通信**。
+先完成应用缓冲区注册，再发起通信。第 4.1 节把**显存映射和窗口记录**保存在 `comm` 里，第 4.2 节用**同一个 `comm` 和本次调用传入的缓冲区指针**查到这份记录，再把它带进复制计划。第 5 节才用记录中的 `bigOffset` 去计算本次的远端复制地址。
 
 ### 4.1 注册阶段建立远端地址
 
@@ -94,12 +95,35 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 ![图 1。窗口从登记、句柄交换和映射一路推到 rank 3 的接收窗口，并展示大地址区与窗口内偏移。](ce-diagrams/01-window-registration.svg)
 
-**图 1 · 窗口注册和地址映射流程。** 图中的 `A`、`B` 分别是两张卡在应用侧看到的本地指针。沿 rank 1 的虚拟地址区，先走 `3 × bigSize` 选中 rank 3，再加 `bigOffset` 找到接收窗口，最后加 `offset` 定位到该窗口内部的数据槽。两个偏移分别从哪里开始量，都在图里标出。[打开图 1 原图](ce-diagrams/01-window-registration.svg)
+**图 1 · 窗口注册和地址映射流程。** 图中的 `A`、`B` 是 rank 1、rank 3 各自的接收窗口起点。图 1 底部的 `winSorted[]` 条目直接接到图 2 顶部的窗口查找。图 1 建立的显存映射留在通信器里，到了图 3 才用于计算目标地址。[打开图 1 原图](ce-diagrams/01-window-registration.svg)
 
 1. `ncclCommWindowRegister()` 将 `userPtr`、`userSize` 和 `winFlags` 放进 `regTaskQueue`。分组处理到 `ncclCommGroupRegisterSymmetric()` 时，它取出任务并调用 `ncclDevrWindowRegisterInGroup()`。
 2. `ncclDevrWindowRegisterInGroup()` 找到 `userPtr` 属于哪块 CUDA 分配，保留该分配的句柄。首次映射该分配时，`symMemoryObtain()` 在虚拟区域内为它确定偏移，再调用 `symMemoryMapLsaTeam()`。
 3. `symMemoryMapLsaTeam()` 让组内各 rank 交换分配句柄。在以 `lsaFlatBase` 为起点的虚拟地址区里，每个 rank 分得步长为 `bigSize` 的区域。`cuMemMap()` 将对应的显存分配映射到各 rank 的区域，`cuMemSetAccess()` 设置本 GPU 的读写权限。这里交换的是句柄，实际的用户数据复制在后面的 CUDA stream 上进行。
-4. `symWindowCreate()` 记录 `userPtr`、`size`、`winFlags` 和 `bigOffset`。`bigOffset` 等于显存分配在每 rank 虚拟区域内的偏移，再加上窗口在这块分配内的偏移。随后传入位于窗口内的指针，`ncclDevrFindWindow()` 就能查到这个描述。
+4. `symWindowCreate()` 创建主机侧 `ncclDevrWindow` 描述，填入 `userPtr`、`size`、`winFlags` 和 `bigOffset`。`bigOffset` 等于显存分配在每个 rank 虚拟区域内的偏移，再加上窗口在这块分配内的偏移。接着以 `winSort.userAddr = userAddr`、`winSort.size = userSize`、`winSort.win = win` 生成查找条目，插入 `comm->devrState.winSorted[]`。
+5. `ncclDevrWindowRegisterInGroup()` 等注册用的 CUDA stream 完成，再做组内的引导同步。应用等注册组完成后，才调用 `ncclAlltoAll()`。同一窗口可以供后续多个集合通信调用查找和复用。
+
+#### 4.1 到 4.2 的交接 · 用 rank 1 的接收窗口走一遍
+
+假设 `recvBase` 是 rank 1 申请好的接收窗口起点 `A`，`sendBase` 是已经注册完成的发送缓冲区指针。下面省略状态检查。若把注册调用放进显式 NCCL 分组，需在调用集合通信前结束并完成注册组，因为 `taskAppend()` 在集合通信入队时就查窗口。
+
+```cpp
+ncclWindow_t recvWindow;
+ncclCommWindowRegister(comm, recvBase, 8192, &recvWindow,
+                       NCCL_WIN_COLL_SYMMETRIC);
+// 注册已完成后发起通信。
+auto* recvbuff = static_cast<uint8_t*>(recvBase) + 4096;
+ncclAlltoAll(sendBase, recvbuff, 2, ncclInt32, comm, stream);
+```
+
+| 交接点 | 同一组值在两个函数里怎样使用 |
+| --- | --- |
+| 第 4.1 节保存的记录 | `winSorted[]` 里有 `userAddr = A`、`size = 8192`、`win = 接收窗口描述`。登记的范围是 `[A, A + 8192)`。 |
+| 第 4.2 节传入的参数 | `ncclAlltoAll()` 的 `recvbuff = A + 4096`，该指针保存在 `info.recvbuff`。这个公开接口传的是数据指针和 `comm`。上面注册取得的 `recvWindow` 句柄不作为它的参数。 |
+| `taskAppend()` 查回的对象 | `ncclDevrFindWindow(comm, info->recvbuff, &recvWin)` 在 `comm->devrState.winSorted[]` 里找到起点不大于该指针的记录，再检查 `userAddr - 窗口起点 < size`。`4096 < 8192`，所以返回保存的 `win`。发送窗口 `sendWin` 用 `info->sendbuff` 同样查找。 |
+| 交给复制计划的内容 | `info.recvbuff` 保留实际数据起点 `A+4096`，`recvWin->userPtr` 保留窗口起点 `A`。这两个值都进入复制任务，后续再加来源槽的 `8 B`，算出目标窗口内的 `4104 B`。 |
+
+`symWindowCreate()` 另有 `cudaMemcpyAsync(..., cudaMemcpyHostToDevice, ...)`，用于复制窗口描述和设备侧窗口表的条目。上面的主机查找读的是 `winSorted[]`。用户数据的显存到显存复制由第 5 节的函数提交。 [窗口登记与元数据复制](../../src/dev_runtime.cc#L487-L534) · [注册完成顺序](../../src/dev_runtime.cc#L619-L631) · [窗口查找](../../src/dev_runtime.cc#L952-L964)
 
 源码见 [注册请求入队](../../src/dev_runtime.cc#L890-L921)、[处理注册请求](../../src/group.cc#L223-L235)、[获取显存分配](../../src/dev_runtime.cc#L578-L631)、[取得分配偏移](../../src/dev_runtime.cc#L360-L398)、[映射对端显存](../../src/dev_runtime.cc#L147-L197) 和 [按指针查窗口](../../src/dev_runtime.cc#L952-L964)。
 
@@ -109,12 +133,12 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 ![图 2。从 ncclAlltoAll 到 ncclCeAlltoAll 的函数调用流程，标出资格判定、首次初始化、计划选择和各级任务字段。](ce-diagrams/02-function-call-flow.svg)
 
-**图 2 · 函数调用与参数流。** 先跟 `ncclInfo` 看到 `taskAppend()` 如何判断，再沿 `ncclTaskColl` 看到具体参数怎样写进 `plan->ceCollArgs`。首次操作从 `ceInitTaskQueue` 绕到 `ncclCeInit()`，后续操作直接沿已初始化的路径进入 `doLaunches()`。图底的 `nElts=2` 和 `eltSize=4 B` 接给图 3 使用。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
+**图 2 · 函数调用与参数流。** 图顶的 `A+4096` 与 `winSorted[]` 记录来自图 1。先看 `taskAppend()` 如何把数据指针查成 `sendWin`、`recvWin`，再看复制条件如何判断，再沿 `ncclTaskColl` 看到具体参数怎样写进 `plan->ceCollArgs`。首次操作从 `ceInitTaskQueue` 绕到 `ncclCeInit()`，后续操作直接沿已初始化的路径进入 `doLaunches()`。图底的 `nElts=2` 和 `eltSize=4 B` 接给图 3 使用。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
 
 | 调用点 | 读了什么 | 写到哪里或者调用谁 |
 | --- | --- | --- |
 | `ncclAlltoAll()` | 用户的 `sendbuff`、`recvbuff`、`count`、`datatype`、`comm`、`stream`。 | 构造 `ncclInfo info`，其中 `info.coll = ncclFuncAlltoAll`，把 `&info` 交给 `ncclEnqueueCheck()`。 |
-| `ncclEnqueueCheck()` → `taskAppend()` | 校验通信器与调用参数。用两个缓冲区指针查窗口，检查窗口标志、拓扑、策略和操作支持。 | 条件成立时调用 `ceCollTaskAppend(comm, info, sendWin, recvWin, opDev)`。 |
+| `ncclEnqueueCheck()` → `taskAppend()` | 校验通信器与参数。`ncclDevrFindWindow()` 用两个实际数据指针查询第 4.1 节登记的 `winSorted[]`，返回 `sendWin`、`recvWin`。 | 检查窗口标志、拓扑、策略及操作支持后，调用 `ceCollTaskAppend(comm, info, sendWin, recvWin, opDev)`。 |
 | `ceCollTaskAppend()` | 读取 `info` 中的指针、元素数量、类型和操作种类，接收两个窗口描述。 | 保存至 `ncclTaskColl` 对象，加入 `comm->planner.collCeTaskQueue`。并通过 `ncclPlannerSetCapturingGraph()` 记录传进来的 stream。首次走复制路径还会向 `ceInitTaskQueue` 加入一个初始化任务。 |
 | `ncclGroupEndInternal()` → `groupLaunch()` | 等最外层组结束后才处理已入队的工作。没有显式外层组时，`ncclEnqueueCheck()` 自己结束内部组。 | 首次使用时，`ncclCommGroupRegisterSymmetric()` 先处理 `ncclCeInit()`，随后 `groupLaunch()` 进入 `doLaunches()`。 |
 | `doLaunches()` → `ncclLaunchPrepare()` | 从 `collCeTaskQueue` 取出 `ncclTaskColl`。 | 写入 `plan->ceCollArgs`，其中 `nElts = task->count`，`eltSize = ncclTypeSize(task->datatype)`，并复制 `sendBuff`、`recvBuff`、`sendWin`、`recvWin`。计划标记为 `isCeColl = true`，放入 `planQueue`。 |
@@ -191,7 +215,7 @@ cudaMemcpyAsync(params->dsts[i], params->srcs[i], params->sizes[i],
                 cudaMemcpyDeviceToDevice, stream);
 ```
 
-CUDA 在 stream 执行到这一笔时，从 rank 1 的发送槽 `[3]` 读 8 字节，将同样的字节写入 rank 3 的接收槽 `[1]`。rank 1 的发送段仍保有原来的数据。四个 rank 都完成发送后，rank 3 的接收槽 `[0..3]` 按来源排列成 `[30, 31]`、`[130, 131]`、`[230, 231]`、`[330, 331]`。这里的数据复制指显存之间的实际读写，复制清单的创建和填充发生在更早的主机代码里。
+在 rank 1 的 GPU 上下文，`stream` 执行到这笔复制时，从本地发送槽 `[3]` 读 8 字节，将同样的字节写入 `peerRecvBuff` 指向的 rank 3 接收槽 `[1]`。CUDA 接口收到的 `dst` 已经是映射到远端显存的设备地址，所以调用参数里可以直接使用设备指针。rank 1 的发送段仍保有原来的数据。四个 rank 都完成发送后，rank 3 的接收槽 `[0..3]` 按来源排列成 `[30, 31]`、`[130, 131]`、`[230, 231]`、`[330, 331]`。这里的数据复制指显存之间的实际读写，复制清单的创建和填充发生在更早的主机代码里。
 
 `ncclCeAlltoAll()` 先向 stream 提交就绪同步，再在主机上填清单、提交数据复制，最后向 stream 提交完成同步。主机可以继续组织清单，stream 要等就绪条件满足才执行复制。结果可由同一 stream 中排在完成同步之后的 GPU 工作使用。
 
@@ -210,22 +234,45 @@ CUDA 在 stream 执行到这一笔时，从 rank 1 的发送槽 `[3]` 读 8 字�
 图中展开四卡示例里的两个 rank，rank 0 和 rank 2 仍参与跨 rank 同步。示例假设 `useCompletePtr` 起始为 `false` 且中间没有额外同步。`ncclMemOpSync()` 每调用一次都会切换通知数组，所以插入中间同步后，同步槽仍按调用轮次交替使用。
 
 - **单播通知。** `comm->nvlsSupport` 为假时，`ncclPrepUCSync()` 逐个计算其他 rank 的通知槽地址，生成 32 位写操作，再生成等待本地槽的操作。等待条件是槽里的值等于本轮标记。
-- **多播通知。** `comm->nvlsSupport` 为真时，`ncclPrepMCSync()` 获取多播映射，调用 `cudaMemcpyAsync()` 向该地址写入本 rank 的标记，再构造本地等待。多播在这里用于发同步通知，`AlltoAll` 的数据仍按 `dstRank` 逐个计算接收地址。
+- **多播通知。** `comm->nvlsSupport` 为真时，`ncclPrepMCSync()` 获取多播映射，调用 `cudaMemcpyAsync(..., sizeof(uint32_t), cudaMemcpyHostToDevice, stream)` 向该地址写入本 rank 的 4 字节标记，再构造本地等待。多播在这里用于发同步通知，`AlltoAll` 的数据仍按 `dstRank` 逐个计算接收地址。
 - **轮次和 CUDA 图。** 普通执行用递增的 `ceSeqNum` 作为标记。图捕获使用固定标记 `1`，并在等待之后在当前数组追加清零操作，使后续重放可以再次等待该标记。两条分支都用 `cuStreamBatchMemOp()` 提交整理好的流内存操作。
 
 源码见 [单播、多播与批量流内存操作](../../src/ce_coll.cc#L101-L235)。另见 [CUDA 流内存操作说明](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-driver-api/group__CUDA__MEMOP.html)。
 
 ### 5.5 CUDA 怎样提交复制清单
 
-| 执行条件 | `ncclCeLaunchBatchOps()` 的提交方式 |
-| --- | --- |
-| 正在进行 CUDA 图捕获 | 对每一项调用设备到设备的 `cudaMemcpyAsync()`。 |
-| 未捕获，编译使用的 CUDA Runtime 与运行时驱动都达到 CUDA 12.8 | 调用 `cudaMemcpyBatchAsync()`，提交整份清单或按间隔分批提交。批量属性包括 `cudaMemcpySrcAccessOrderStream` 和 `cudaMemcpyFlagPreferOverlapWithCompute`。 |
-| 未捕获，批量接口的版本条件未达到 | 对每一项调用设备到设备的 `cudaMemcpyAsync()`。 |
+**NCCL 2.28.9 在 `ncclCeLaunchBatchOps()` 用 `cudaMemcpyAsync()` 或 `cudaMemcpyBatchAsync()` 提交用户数据复制。这条路径没有 `cudaMemcpy()` 调用。** 第 5.3 节展示逐笔接口的实际参数，这里把接口选择、批量调用和 GPU 执行连起来。
 
-`AllGather` 和 `AlltoAll` 会判断是否加中间同步。必须同时满足 `numOps > 8` 和 `chunkBytes * numOps >= 512 MiB`，之后每 8 笔且还有剩余复制时插入一次 `ncclMemOpSync()`。这里的 `8` 是本 rank 的复制笔数，`512 MiB` 是本 rank 复制清单的总字节数。四卡示例中 `numOps = 4`，因此只有开始和结束的同步。
+<a id="figure-cuda-copy-api"></a>
 
-源码见 [批量策略常数](../../src/ce_coll.cc#L14-L21)、[CUDA 复制接口选择](../../src/ce_coll.cc#L274-L364)、[`AllGather` 阈值判断](../../src/ce_coll.cc#L397-L415) 和 [`AlltoAll` 阈值判断](../../src/ce_coll.cc#L461-L470)。
+![图 5。复制清单经图捕获和版本分支选择 CUDA 的逐笔或批量接口，两者用同一笔源、目标地址和字节数执行显存复制。](ce-diagrams/05-cuda-copy-api-flow.svg)
+
+**图 5 · CUDA 接口分支。** 图 3 产生的 `srcs[]`、`dsts[]`、`sizes[]` 是输入。图下半部分放大第 `2` 项，指出 `peerRecvBuff` 从窗口映射算出，CUDA 从 `srcPtr` 指向的 rank 1 本地显存读出 8 字节，写入该远端映射。图 4 则给这些复制命令安排就绪等待和完成等待。[打开图 5 原图](ce-diagrams/05-cuda-copy-api-flow.svg)
+
+| `ncclCeLaunchBatchOps()` 条件 | 哪个接口 | 四卡例中 rank 1 怎样提交 |
+| --- | --- | --- |
+| `params->numOps == 0` | 提前返回。 | 本例 `numOps=4`，继续检查。 |
+| 正在进行 CUDA 图捕获，`capturing == true` | 在循环内调用 `cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToDevice, stream)`。 | 四笔复制进入图捕获，实际复制在 CUDA 图执行时发生。 |
+| 未捕获，且 `CUDART_VERSION >= 12080 && driverVersion >= 12080` | `cudaMemcpyBatchAsync()`。两项分别检查构建 NCCL 时的 CUDA Runtime 版本和运行时查询的驱动版本。 | `numOps=4` 且没有中间同步，所以一次传入三个数组和 `numOps=4`。第 2 项就是 `[130, 131]`。 |
+| 未捕获，但上述批量接口版本条件未同时达到 | 在循环内调用 `cudaMemcpyAsync()`。 | 该次集合通信已通过第 3 节复制引擎资格检查，此处逐笔提交 4 次。 |
+
+逐笔分支展开本例的第 2 项，调用是 `cudaMemcpyAsync(peerRecvBuff, srcPtr, 8, cudaMemcpyDeviceToDevice, stream)`。这里 `srcPtr = rank 1 的 sendBuff + 24 B`，`peerRecvBuff` 指向映射后的 rank 3 窗口 `+4104 B`。源和目标都是设备地址。
+
+批量分支以 CUDA 12.8 的源码形式为例，省略返回值检查。
+
+```cpp
+cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
+                     params->attrs, params->attrIdxs, params->numAttrs,
+                     nullptr, stream);
+```
+
+`dsts`、`srcs` 和 `sizes` 用同一下标配对，批量接口的参数表里没有逐笔接口那个 `cudaMemcpyDeviceToDevice` 参数。NCCL 在 `attrs[0]` 设置 `cudaMemcpySrcAccessOrderStream`，要求读取源数据时遵循 stream 顺序，并用 `cudaMemcpyFlagPreferOverlapWithCompute` 表达复制与计算重叠的偏好。`attrIdxs[0] = 0`、`numAttrs = 1`，表示该属性从第 0 项应用到清单末尾。CUDA 13.0 及以上的编译分支用无 `failIdx` 参数的调用形式。整个批次遵守 stream 顺序，CUDA 的批量接口不保证批次内部各项的执行顺序。 [NCCL 批量接口调用](../../src/ce_coll.cc#L306-L346) · [CUDA 12.8 批量接口参数](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/group__CUDART__MEMORY.html)
+
+`AllGather` 和 `AlltoAll` 会判断是否加中间同步。必须同时满足 `numOps > 8` 和 `chunkBytes * numOps >= 512 MiB`。满足条件后，代码按 8 项为一组提交，每组之后还有剩余复制时插入一次 `ncclMemOpSync()`。四卡示例只有 4 项，因此只有开始和结束的同步。就绪与完成标记写入 `ceSyncWin`，用户数据写入 `recvWin` 对应的目标缓冲区。
+
+从这条软件调用链可以追到主机构造的参数、CUDA 提交接口及实际的源和目标设备地址。复制引擎实例和硬件传输命令由 CUDA 驱动管理，NCCL 在这里通过 CUDA 接口提交工作。
+
+源码见 [版本与接口选择](../../src/ce_coll.cc#L274-L364)、[`AllGather` 阈值判断](../../src/ce_coll.cc#L397-L415)、[`AlltoAll` 阈值判断](../../src/ce_coll.cc#L461-L470) 和 [多播写通知](../../src/ce_coll.cc#L101-L137)。
 
 ## 6. 四种集合通信怎样生成复制清单
 

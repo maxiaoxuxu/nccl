@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1240" viewBox="0 0 1200 1240" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1430" viewBox="0 0 1200 1430" role="img" aria-labelledby="title desc">
 <title id="title">对称窗口注册流程与远端地址映射</title>
 <desc id="desc">NCCL 2.28.9 · 对应文档 4.1 节 · 固定观察 rank 1 如何获得 rank 3 的接收窗口地址</desc>
 <defs><marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker><marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker></defs>
-<rect width="1200" height="1240" fill="#eff5fa"/>
+<rect width="1200" height="1430" fill="#eff5fa"/>
 <g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
 <text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">对称窗口注册流程与远端地址映射</text>
 <text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 4.1 节 · 固定观察 rank 1 如何获得 rank 3 的接收窗口地址</text>
@@ -58,10 +58,16 @@
 <text x="53" y="950" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">bigOffset = 显存分配在区域内的偏移 + 窗口在该显存分配内的偏移。</text>
 <text x="53" y="977" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">以 rank 1 的地址视角，lsaFlatBase + 3×bigSize + bigOffset 对应 rank 3 的窗口起点 B 所指显存。</text>
 <path d="M600 1016V1038" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
-<rect x="36" y="1039" width="1128" height="151" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
-<text x="53" y="1069" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">集合通信再加窗口内部的 offset · 交给 ncclDevrGetLsaRankPtr()</text>
-<text x="53" y="1098" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 3 的 recvBuff 从窗口内 +4096 B 开始，再向后 8 B 找来源 rank 1 的接收槽。</text>
-<text x="53" y="1125" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">本例 offset = 4096 + 1×8 = 4104 B。</text>
-<text x="53" y="1152" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">peerRecvBuff = lsaFlatBase + 3×bigSize + recvWin-&gt;bigOffset + 4104。</text>
+<rect x="36" y="1039" width="1128" height="147" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="1069" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">登记可查找的窗口条目 · symWindowCreate() 写入 comm-&gt;devrState.winSorted[]</text>
+<text x="53" y="1098" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 1 接收窗口示例条目：userAddr=A，size=8192 B，win=这个接收窗口的主机描述。</text>
+<text x="53" y="1125" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">应用还会注册发送窗口，因此同一个通信器里可分别查到发送和接收窗口。</text>
+<text x="53" y="1152" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">注册完成后，显存映射与 winSorted[] 条目一起保留在通信器内，可供后续调用复用。</text>
+<path d="M600 1187V1216" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<rect x="36" y="1217" width="1128" height="151" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="1247" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">交给图 2 的是两类信息 · 可搜索的窗口条目 + 可访问的显存映射</text>
+<text x="53" y="1276" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">应用随后用同一个 comm 调用 ncclAlltoAll()，给出数据指针，例如 rank 1 的 recvBuff=A+4096。</text>
+<text x="53" y="1303" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">图 2 从 winSorted[] 取出 recvWin，后续图 3 才按目标 rank、bigOffset、offset 计算 peerRecvBuff。</text>
+<text x="53" y="1330" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">窗口查找回答「这个指针属于哪个窗口」，远端映射回答「该窗口如何寻址到 rank 3」。</text>
 </g>
 </svg>

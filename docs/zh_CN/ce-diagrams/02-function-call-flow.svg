@@ -1,11 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1705" viewBox="0 0 1200 1705" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1835" viewBox="0 0 1200 1835" role="img" aria-labelledby="title desc">
 <title id="title">复制引擎函数调用与参数传递流程</title>
-<desc id="desc">NCCL 2.28.9 · 对应文档 4.2 节 · 从 ncclAlltoAll() 调用到 ncclCeAlltoAll()</desc>
+<desc id="desc">NCCL 2.28.9 · 对应文档 4.2 节 · 接续图 1 的窗口登记，从 ncclAlltoAll() 走到 ncclCeAlltoAll()</desc>
 <defs><marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker><marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker></defs>
-<rect width="1200" height="1705" fill="#eff5fa"/>
+<rect width="1200" height="1835" fill="#eff5fa"/>
 <g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
 <text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">复制引擎函数调用与参数传递流程</text>
-<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 4.2 节 · 从 ncclAlltoAll() 调用到 ncclCeAlltoAll()</text>
+<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 4.2 节 · 接续图 1 的窗口登记，从 ncclAlltoAll() 走到 ncclCeAlltoAll()</text>
+<rect x="36" y="106" width="1128" height="103" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="136" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">接图 1 · 同一 comm 已经完成窗口注册</text>
+<text x="53" y="165" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">winSorted[] 已有接收条目 {userAddr=A, size=8192 B, win}。应用传入 recvbuff=A+4096。</text>
+<path d="M600 210V241" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<g transform="translate(0 130)">
 <rect x="36" y="113" width="1128" height="123" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
 <text x="53" y="143" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">ncclAlltoAll() → ncclEnqueueCheck()</text>
 <text x="53" y="172" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">collectives.cc:96 把 sendbuff、recvbuff、count=2、datatype=ncclInt32、comm、stream 写到 ncclInfo。</text>
@@ -13,8 +18,8 @@
 <path d="M600 237V262" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <rect x="36" y="263" width="1128" height="122" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
 <text x="53" y="293" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">taskAppend() → ncclDevrFindWindow() / ncclCeImplemented()</text>
-<text x="53" y="322" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">根据 info-&gt;sendbuff、info-&gt;recvbuff 查出 sendWin、recvWin。按操作类型和驱动版本取得 ceImplemented。</text>
-<text x="53" y="349" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">本例 comm-&gt;nRanks=4，sendWin、recvWin 已注册，两个窗口都带 NCCL_WIN_COLL_SYMMETRIC。</text>
+<text x="53" y="322" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">用缓冲区指针查 winSorted[]。A+4096 落在 [A, A+8192) 内，取出 recvWin。同样找 sendWin。</text>
+<text x="53" y="349" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">按操作类型和驱动取 ceImplemented，并检查两个窗口是否带 NCCL_WIN_COLL_SYMMETRIC。</text>
 <path d="M600 386V411" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <path d="M600 413L908 474L600 535L292 474Z" fill="#fff0d8" stroke="#dfb986" stroke-width="1.7"/>
 <text x="600" y="470" font-size="20" font-weight="700" fill="#8b4a10" text-anchor="middle">满足全部复制引擎条件？</text>
@@ -65,5 +70,6 @@
 <text x="53" y="1554" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">args-&gt;func 为 ncclFuncAlltoAll，进入 ncclCeAlltoAll()。先提交就绪同步，再构造复制清单。</text>
 <text x="53" y="1581" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">args-&gt;nElts × args-&gt;eltSize = 2 元素 × 4 B/元素 = 8 B，即每对源和目标之间的一段数据。</text>
 <text x="53" y="1608" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">具体的 GPU 地址和 8 B 的去向见第 5 节图。</text>
+</g>
 </g>
 </svg>

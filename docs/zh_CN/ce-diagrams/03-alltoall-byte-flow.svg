@@ -87,7 +87,7 @@
 <rect x="36" y="1421" width="1128" height="119" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
 <text x="53" y="1451" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">ncclCeLaunchBatchOps() → cudaMemcpyBatchAsync() 或 cudaMemcpyAsync()</text>
 <text x="53" y="1480" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">下标 2 的三个参数一起交给 CUDA。目标 = peerRecvBuff，源 = srcPtr，长度 = 8 B。</text>
-<text x="53" y="1507" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">GPU 执行读写时，rank 1 发送槽 [3] 的 8 字节沿互连写入 rank 3 接收槽 [1]。</text>
+<text x="53" y="1507" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">GPU 执行读写时，rank 1 的发送槽 [3] 写到 rank 3 的接收槽 [1]。具体 CUDA 分支见图 5。</text>
 <path d="M600 1542V1572" fill="none" stroke="#21705c" stroke-width="4" marker-end="url(#data)"/>
 <text x="622" y="1567" font-size="18" font-weight="700" fill="#21705c" text-anchor="start">真正搬运 8 B</text>
 <rect x="36" y="1573" width="282" height="99" rx="0" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
