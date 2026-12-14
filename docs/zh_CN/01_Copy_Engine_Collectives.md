@@ -2,6 +2,8 @@
 
 本文对应 `v2.28.9-1`，源码基线为 [`dbc86fd06e8b`](https://github.com/maxiaoxuxu/nccl/commit/dbc86fd06e8b0c4517b95d8958a09ccacf9520c9)。分析覆盖从公开集合通信接口到 CUDA 复制提交的完整链路，示例数值从源码推导。
 
+**执行到 `cudaMemcpyAsync()` 是主机向 CUDA 提交复制。** 复制引擎实际开始搬数据，要等该 stream 的前序工作和就绪等待通过，再由 CUDA 调度执行。rank 3 可以读取整轮接收结果，还要等其 stream 上的完成同步通过。想直接看这三个时刻，打开[图 4](#figure-stream-sync-and-copy)。
+
 ## 读图顺序
 
 先看同一张图中**从 `ncclAlltoAll()` 到 `cudaMemcpyAsync()`，再到 rank 3 显存实际写入**的全过程。总图固定走逐笔复制路径，后面的图 1 到图 5 放大总图中的各个阶段。
@@ -14,7 +16,7 @@
 
 **每行从左往右，从上往下读执行顺序。** 蓝色「调用」行左边是调用方，右边是被调用函数。「回调」行也表示一次函数调用，途径是任务中的 `job->func(job)`。灰色虚线「返回」表示恢复右侧调用方的执行，橙色虚线「传参」用于指针和值的传递，绿色「写入 8 B」表示 GPU 显存之间的实际搬运。
 
-三个容易读反的地方已经在图中拆成「返回」与「调用」两行。`taskAppend()` 返回 `ncclEnqueueCheck()` 后，由 `ncclEnqueueCheck()` 调用 `ncclGroupEndInternal()`。`ncclLaunchPrepare()` 返回 `doLaunches()` 后，由 `doLaunches()` 调用 `ncclLaunchCeColl()`。`ncclCeLaunchBatchOps()` 返回 `ncclCeAlltoAll()` 后，由 `ncclCeAlltoAll()` 排入完成同步。 [接口内部组结束](../../src/enqueue.cc#L2620-L2658) · [组调度与提交](../../src/group.cc#L268-L315) · [数据复制与完成同步](../../src/ce_coll.cc#L424-L470)
+示例中，`ncclLaunchPrepare()` 返回 `doLaunches()`，再由 `doLaunches()` 调用 `ncclLaunchCeColl()`。同理，逐笔复制调用结束后，完成同步由 `ncclCeAlltoAll()` 提交。 [组调度与提交](../../src/group.cc#L268-L315) · [数据复制与完成同步](../../src/ce_coll.cc#L424-L470)
 
 | 读到哪张图 | 沿这条线跟什么 |
 | --- | --- |
@@ -147,20 +149,18 @@ ncclAlltoAll(sendBase, recvbuff, 2, ncclInt32, comm, stream);
 
 ![图 2。从 ncclAlltoAll 到 ncclCeAlltoAll 的函数调用流程，标出资格判定、首次初始化、计划选择和各级任务字段。](ce-diagrams/02-function-call-flow.svg)
 
-**图 2 · 函数调用与参数流。** 图顶的 `A+4096` 与 `winSorted[]` 记录来自图 1。先看 `taskAppend()` 如何把数据指针查成 `sendWin`、`recvWin`，再看复制条件如何判断，再沿 `ncclTaskColl` 看到具体参数怎样写进 `plan->ceCollArgs`。图中的虚线明确标出 `ncclLaunchPrepare()` 返回 `doLaunches()`，提交函数由 `doLaunches()` 调用。首次操作从 `ceInitTaskQueue` 绕到 `ncclCeInit()`，后续操作直接沿已初始化的路径进入 `doLaunches()`。图底的 `nElts=2` 和 `eltSize=4 B` 接给图 3 使用。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
+**图 2 · 函数调用与参数流。** 总图给出实际调用和返回关系。这里对照三个对象之间的赋值，说明 NCCL 如何把 `count`、指针和 stream 交给具体的复制函数。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
 
-| 调用点 | 读了什么 | 写到哪里或者调用谁 |
+| 参数经过的对象 | 写入的值 | 后续怎样用 |
 | --- | --- | --- |
-| `ncclAlltoAll()` | 用户的 `sendbuff`、`recvbuff`、`count`、`datatype`、`comm`、`stream`。 | 构造 `ncclInfo info`，其中 `info.coll = ncclFuncAlltoAll`，把 `&info` 交给 `ncclEnqueueCheck()`。 |
-| `ncclEnqueueCheck()` → `taskAppend()` | 校验通信器与参数。`ncclDevrFindWindow()` 用两个实际数据指针查询第 4.1 节登记的 `winSorted[]`，返回 `sendWin`、`recvWin`。 | 检查窗口标志、拓扑、策略及操作支持后，调用 `ceCollTaskAppend(comm, info, sendWin, recvWin, opDev)`。 |
-| `ceCollTaskAppend()` | 读取 `info` 中的指针、元素数量、类型和操作种类，接收两个窗口描述。 | 保存至 `ncclTaskColl` 对象，加入 `comm->planner.collCeTaskQueue`。并通过 `ncclPlannerSetCapturingGraph()` 记录传进来的 stream。首次走复制路径还会向 `ceInitTaskQueue` 加入一个初始化任务。 |
-| `ncclGroupEndInternal()` → `groupLaunch()` | 等最外层组结束后才处理已入队的工作。没有显式外层组时，`ncclEnqueueCheck()` 自己结束内部组。 | 首次使用时，`ncclCommGroupRegisterSymmetric()` 先处理 `ncclCeInit()`，随后 `groupLaunch()` 调用 `doLaunches()`。 |
-| `doLaunches()` → `ncclLaunchPrepare()` | 从 `collCeTaskQueue` 取出 `ncclTaskColl`。 | 写入 `plan->ceCollArgs`，其中 `nElts = task->count`，`eltSize = ncclTypeSize(task->datatype)`，并复制 `sendBuff`、`recvBuff`、`sendWin`、`recvWin`。计划标记为 `isCeColl = true`，放入 `planQueue`。 |
-| `doLaunches()` → `ncclLaunchCeColl()` | 取出当前计划，检查 `isCeColl`。 | 调用 `ncclLaunchCeColl()`。它用 `plan->ceCollArgs->func` 分派到 `ncclCeAlltoAll()`，用 `comm->planner.streams->stream` 取得提交用的 stream。 |
+| `ncclInfo` → `ncclTaskColl` | `ceCollTaskAppend()` 从 `info` 复制元素数、类型和原始数据指针，补上 `taskAppend()` 查到的 `sendWin`、`recvWin`，将任务放进 `collCeTaskQueue`。 | `ncclLaunchPrepare()` 在组提交时从队列取任务。调用方的 stream 通过 `ncclPlannerSetCapturingGraph()` 记录到 `planner`。 |
+| `ncclTaskColl` → `ncclKernelPlan::ceCollArgs` | `ncclLaunchPrepare()` 写入 `nElts = task->count`、`eltSize = ncclTypeSize(task->datatype)` 和发送、接收指针及窗口，设置 `plan->isCeColl = true`。 | `doLaunches()` 读 `isCeColl` 选择 `ncclLaunchCeColl()`。该函数读 `ceCollArgs->func`，选 `ncclCeAlltoAll()`，并从 `planner.streams->stream` 取提交用的 stream。 |
+
+显式 NCCL 组由最外层结束触发组提交。本例没有显式外层组，`ncclEnqueueCheck()` 结束内部组。首次使用时还要先处理 `ceInitTaskQueue`，随后才提交复制计划。
 
 首次初始化时，`ncclCeInit()` 专门为通知标记分配和注册 `ceSyncWin`。它按 `2 * alignUp(comm->nRanks * sizeof(uint32_t), 16)` 请求显存。4 个 rank 时，每组 16 字节，合计请求 32 字节。每组的第 `r` 项接收来自 rank `r` 的通知。用户数据的 `sendWin` 和 `recvWin` 来自此前的应用缓冲区注册。
 
-操作提交后，`ncclCeFreeBatchOpsParams()` 回收主机上的复制清单。通信器释放时，`commFree()` 调用 `ncclCeFinalize()` 注销并释放通信器持有的同步窗口。
+通信器释放时，`commFree()` 调用 `ncclCeFinalize()` 注销并释放持有的同步窗口。
 
 源码见 [接口封装](../../src/collectives.cc#L94-L105)、[条件选择](../../src/enqueue.cc#L2572-L2588)、[登记 stream](../../src/enqueue.cc#L2340-L2366)、[复制任务入队](../../src/enqueue.cc#L2497-L2542)、[组提交顺序](../../src/group.cc#L539-L605)、[同步窗口初始化](../../src/ce_coll.cc#L23-L48)、[计划赋值](../../src/enqueue.cc#L1438-L1454)、[提交函数选择](../../src/group.cc#L288-L319)、[分派到具体操作](../../src/ce_coll.cc#L589-L609) 和 [同步资源回收](../../src/ce_coll.cc#L56-L79)。
 
@@ -232,7 +232,7 @@ rank 1 构造出的完整清单如下。`[130, 131]` 等数值仅用于展示对
 
 ![图 5。复制清单经图捕获和版本分支选择 CUDA 的逐笔或批量接口，两者用同一笔源、目标地址和字节数执行显存复制。](ce-diagrams/05-cuda-copy-api-flow.svg)
 
-**图 5 · CUDA 接口分支。** 图 3 产生的 `srcs[]`、`dsts[]`、`sizes[]` 是输入。图下半部分放大第 `2` 项，指出 `peerRecvBuff` 从窗口映射算出，CUDA 从 `srcPtr` 指向的 rank 1 本地显存读出 8 字节，写入该远端映射。图 4 则给这些复制命令安排就绪等待和完成等待。[打开图 5 原图](ce-diagrams/05-cuda-copy-api-flow.svg)
+**图 5 · CUDA 接口分支。** 输入是图 3 的 `srcs[]`、`dsts[]`、`sizes[]`。图 5 标出怎样选逐笔或批量提交。提交后何时开始搬运，接着看图 4。[打开图 5 原图](ce-diagrams/05-cuda-copy-api-flow.svg)
 
 | `ncclCeLaunchBatchOps()` 条件 | 哪个接口 | 四卡例中 rank 1 怎样提交 |
 | --- | --- | --- |
@@ -248,7 +248,7 @@ cudaMemcpyAsync(params->dsts[i], params->srcs[i], params->sizes[i],
                 cudaMemcpyDeviceToDevice, stream);
 ```
 
-代入第 5.2 节保存的值，就是 `cudaMemcpyAsync(peerRecvBuff, srcPtr, 8, cudaMemcpyDeviceToDevice, stream)`。`srcPtr = sendBuff + 24 B`，`peerRecvBuff` 是指向 rank 3 窗口内 `+4104 B` 的映射地址。这个调用在 rank 1 提交给 `stream`，两个参与方的位置已经由两个设备指针确定。四笔提交之后，`ncclCeLaunchBatchOps()` 返回，`ncclCeAlltoAll()` 在第 470 行继续给同一条 stream 提交完成同步。
+代入第 5.2 节的第 2 项，就是 `cudaMemcpyAsync(peerRecvBuff, srcPtr, 8, cudaMemcpyDeviceToDevice, stream)`。这条复制命令已包含源设备地址、目标设备地址、长度和提交用的 stream。`ncclCeAlltoAll()` 提交完成同步的时序见下一节。
 
 批量分支以 CUDA 12.8 的源码形式为例，省略返回值检查。
 
@@ -260,31 +260,38 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 
 `dsts`、`srcs` 和 `sizes` 用同一下标配对，批量接口的参数表里没有逐笔接口那个 `cudaMemcpyDeviceToDevice` 参数。NCCL 在 `attrs[0]` 设置 `cudaMemcpySrcAccessOrderStream`，要求读取源数据时遵循 stream 顺序，并用 `cudaMemcpyFlagPreferOverlapWithCompute` 表达复制与计算重叠的偏好。`attrIdxs[0] = 0`、`numAttrs = 1`，表示该属性从第 0 项应用到清单末尾。CUDA 13.0 及以上的编译分支用无 `failIdx` 参数的调用形式。整个批次遵守 stream 顺序，CUDA 的批量接口不保证批次内部各项的执行顺序。 [NCCL 批量接口调用](../../src/ce_coll.cc#L306-L346) · [CUDA 12.8 批量接口参数](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/group__CUDART__MEMORY.html)
 
-`AllGather` 和 `AlltoAll` 会判断是否加中间同步。必须同时满足 `numOps > 8` 和 `chunkBytes * numOps >= 512 MiB`。满足条件后，代码按 8 项为一组提交，每组之后还有剩余复制时插入一次 `ncclMemOpSync()`。四卡示例只有 4 项，因此只有开始和结束的同步。就绪与完成标记写入 `ceSyncWin`，用户数据写入 `recvWin` 对应的目标缓冲区。
+`AllGather` 和 `AlltoAll` 会判断是否加中间同步。必须同时满足 `numOps > 8` 和 `chunkBytes * numOps >= 512 MiB`。满足条件后，批量接口每批提交最多 8 项，逐笔接口仍每项提交一次。两条路径都在每处理 8 项且仍有剩余复制时插入一次 `ncclMemOpSync()`。四卡示例只有 4 项，因此只有开始和结束的同步。就绪与完成标记写入 `ceSyncWin`，用户数据写入 `recvWin` 对应的目标缓冲区。
 
-从这条软件调用链可以追到主机构造的参数、CUDA 提交接口及实际的源和目标设备地址。复制引擎实例和硬件传输命令由 CUDA 驱动管理，NCCL 在这里通过 CUDA 接口提交工作。
 
 源码见 [版本与接口选择](../../src/ce_coll.cc#L274-L364)、[`AllGather` 阈值判断](../../src/ce_coll.cc#L397-L415)、[`AlltoAll` 阈值判断](../../src/ce_coll.cc#L461-L470) 和 [多播写通知](../../src/ce_coll.cc#L101-L137)。
 
-### 5.4 GPU 什么时候搬数据，接收方什么时候能读
+### 5.4 提交、开始搬运、结果可读
 
-第 5.3 节描述主机怎样提交复制，下面回到 GPU stream 上看数据何时写入。`ncclCeAlltoAll()` 在第 438 行先排入就绪同步，第 467 行排入复制，第 470 行再排入完成同步。主机填写清单和提交后续命令时，GPU stream 仍可以在等待其他 rank。
+从主机看，`ncclCeAlltoAll()` 在第 438 行先提交就绪同步，第 467 行提交用户数据复制，第 470 行提交完成同步。对 GPU 来说，这些操作还要在 stream 上执行。
 
-就绪条件满足后，rank 1 的复制命令在其 GPU 上下文执行，从本地发送槽 `[3]` 取出 `[130, 131]` 的 8 字节，经 GPU 互连写入 `peerRecvBuff` 对应的 rank 3 接收槽 `[1]`。rank 3 上排在完成同步之后的工作要等各个来源 rank 的写入都完成，才可以读这一轮的完整接收结果。四卡示例中，rank 3 的接收槽按来源分别是 `[30, 31]`、`[130, 131]`、`[230, 231]`、`[330, 331]`。
+| 时刻 | 在本例中实际发生什么 |
+| --- | --- |
+| **主机提交复制** | `ncclCeLaunchBatchOps()` 调用 `cudaMemcpyAsync(peerRecvBuff, srcPtr, 8, cudaMemcpyDeviceToDevice, stream)`。例如 rank 3 的 stream 还在运行前面的计算，rank 1 的主机可以已经从该复制调用返回，而 rank 1 的 stream 仍在等 rank 3 的就绪标记。 |
+| **复制引擎执行数据读写** | rank 1 的 stream 上前面的工作和就绪等待通过，CUDA 调度执行这笔复制，才从 rank 1 发送槽 `[3]` 读出 8 字节，写入 rank 3 接收槽 `[1]`。CUDA 图捕获时，复制在图执行阶段发生。 |
+| **接收方可以读完整结果** | rank 1 自己的复制完成后执行其完成通知。rank 3 的 stream 还要等其他来源 rank 的完成通知，整个接收缓冲区才可以供同一 stream 上排在后面的计算使用。 |
+
+API 返回可能早于或晚于硬件开始，应用可以依靠 stream 的先后关系组织依赖。CPU 侧若要等待通信完成，可在通信已提交之后调用 `cudaStreamSynchronize(stream)`。若消费计算在另一条 stream，可以在 rank 3 的通信 stream 尾部记录事件，让消费 stream 等待该事件。NCCL 的 `blocking=1` 用于组提交行为，这个例子中 CPU 上组提交完成后，GPU 上的通信操作仍可继续执行。 [CUDA 异步复制](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/api-sync-behavior.html) · [CUDA stream 和事件接口](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/group__CUDART__STREAM.html) · [NCCL 阻塞与非阻塞组提交](../../src/group.cc#L735-L745)
 
 <a id="figure-stream-sync-and-copy"></a>
 
-![图 4。主机提交三段命令，rank 1 与 rank 3 的 GPU stream 分别执行就绪写等、数据复制和完成写等。](ce-diagrams/04-stream-sync-and-copy.svg)
+![图 4。主机可以在就绪等待还没通过时提交复制，GPU 实际搬运发生在就绪通过之后，接收方在完成同步后读取各个来源的数据。](ce-diagrams/04-stream-sync-and-copy.svg)
 
-**图 4 · 主机提交与 GPU 执行。** 从上半部分的三个主机调用，读到下半部分各自 stream 的等待条件。图中从全新的 `ceSeqNum=0` 开始，就绪写 `1`、完成写 `2`。横向虚线表示两边写入对方的同步标记，绿色横箭头表示 rank 1 写往 rank 3 的用户数据。[打开图 4 原图](ce-diagrams/04-stream-sync-and-copy.svg)
+**图 4 · 上半部分是主机提交，下半部分是 GPU 执行。** 虚线是同步标记，绿色横箭头才对应从 rank 1 到 rank 3 的 8 字节复制。rank 0、rank 2 同样参与等待。[打开图 4 原图](ce-diagrams/04-stream-sync-and-copy.svg)
 
-图中展开四卡示例里的两个 rank，rank 0 和 rank 2 仍参与跨 rank 同步。示例假设 `useCompletePtr` 起始为 `false` 且中间没有额外同步。`ncclMemOpSync()` 每调用一次都会切换通知数组，所以插入中间同步后，同步槽仍按调用轮次交替使用。
+#### 复制命令之外，NCCL 还做了什么
 
-- **单播通知。** `comm->nvlsSupport` 为假时，`ncclPrepUCSync()` 逐个计算其他 rank 的通知槽地址，生成 32 位写操作，再生成等待本地槽的操作。等待条件是槽里的值等于本轮标记。
-- **多播通知。** `comm->nvlsSupport` 为真时，`ncclPrepMCSync()` 获取多播映射，调用 `cudaMemcpyAsync(..., sizeof(uint32_t), cudaMemcpyHostToDevice, stream)` 向该地址写入本 rank 的 4 字节标记，再构造本地等待。多播在这里用于发同步通知，`AlltoAll` 的数据仍按 `dstRank` 逐个计算接收地址。
-- **轮次和 CUDA 图。** 普通执行用递增的 `ceSeqNum` 作为标记。图捕获使用固定标记 `1`，并在等待之后在当前数组追加清零操作，使后续重放可以再次等待该标记。两条分支都用 `cuStreamBatchMemOp()` 提交整理好的流内存操作。
+- **准备资源。** 用户提前注册 `sendWin`、`recvWin`，第一次进入复制路径时 `ncclCeInit()` 单独分配 `ceSyncWin`。就绪和完成通知都用同步窗口里的 `uint32_t` 槽位。注册工作详见第 4.1 节。
+- **发布就绪与完成标记。** `comm->nvlsSupport` 为假时，`ncclPrepUCSync()` 构造对端 32 位写，随后在本地用 `CU_STREAM_WAIT_VALUE_EQ` 等各 rank 的标记。为真时，`ncclPrepMCSync()` 用 `cudaMemcpyAsync(..., sizeof(uint32_t), cudaMemcpyHostToDevice, stream)` 写一份 4 字节标记到多播地址，再加本地等待。两个分支都通过 `cuStreamBatchMemOp()` 提交流内存操作。普通执行递增 `ceSeqNum`，图捕获用固定值 `1` 并在等待后追加清零。`useCompletePtr` 切换标记所在的数组。
+- **处理主机和 stream 的收尾。** `ncclCeFreeBatchOpsParams()` 回收本次的主机复制清单。组尾的 `ncclLaunchFinish()` 可在提交用的 stream 上记录 `finishedEvent`，把完成依赖传给设备工作 stream 以及同组其他用户 stream。通信器级 `ceSyncWin` 要到释放时再销毁。
 
-源码见 [单播、多播与批量流内存操作](../../src/ce_coll.cc#L101-L235)。另见 [CUDA 流内存操作说明](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-driver-api/group__CUDA__MEMOP.html)。
+区分同名 CUDA 调用时看方向、长度和地址。用户复制来自 `ncclCeLaunchBatchOps()`，逐笔接口是设备到设备，本例为 `8 B`。多播通知来自 `ncclPrepMCSync()`，是主机到设备、长度固定为 `4 B`。窗口注册时也有主机到设备的元数据复制，目标是设备窗口描述或表项。NCCL 源码能追到提交的地址和先后关系。复制引擎如何被调度、硬件何时开始传输由 CUDA 驱动管理。
+
+源码见 [同步窗口初始化](../../src/ce_coll.cc#L23-L48)、[流内存操作](../../src/ce_coll.cc#L101-L235)、[分配与回收复制清单](../../src/ce_coll.cc#L237-L272)、[复制提交顺序与清单回收](../../src/ce_coll.cc#L424-L474)、[组尾 stream 事件](../../src/enqueue.cc#L1691-L1730) 和 [窗口元数据更新](../../src/dev_runtime.cc#L487-L519)。
 
 ## 6. 四种集合通信怎样生成复制清单
 

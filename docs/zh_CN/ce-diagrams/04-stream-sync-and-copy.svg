@@ -1,11 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1470" viewBox="0 0 1200 1470" role="img" aria-labelledby="title desc">
-<title id="title">主机提交顺序与 GPU stream 执行时序</title>
-<desc id="desc">NCCL 2.28.9 · 对应文档 5.4 节 · 使用未捕获 CUDA 图、首次通信、单播同步作为算例</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1645" viewBox="0 0 1200 1645" role="img" aria-labelledby="title desc">
+<title id="title">复制已提交、开始搬运和结果可读是三个时刻</title>
+<desc id="desc">NCCL 2.28.9 · 对应文档 5.4 节 · 以未捕获 CUDA 图、首次通信、单播同步为例</desc>
 <defs><marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker><marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker></defs>
-<rect width="1200" height="1470" fill="#eff5fa"/>
+<rect width="1200" height="1645" fill="#eff5fa"/>
 <g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
-<text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">主机提交顺序与 GPU stream 执行时序</text>
-<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 5.4 节 · 使用未捕获 CUDA 图、首次通信、单播同步作为算例</text>
+<text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">复制已提交、开始搬运和结果可读是三个时刻</text>
+<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 5.4 节 · 以未捕获 CUDA 图、首次通信、单播同步为例</text>
 <rect x="36" y="105" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="54" y="130" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">1</text>
 <text x="88" y="130" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">主机按顺序向同一 CUDA stream 提交三段工作</text>
@@ -16,9 +16,9 @@
 <text x="53" y="263" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">此轮选 readyPtrs。</text>
 <rect x="422" y="150" width="355" height="144" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
 <text x="439" y="180" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">ncclCeLaunchBatchOps()</text>
-<text x="439" y="209" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">填好 srcs[]、dsts[]、sizes[] 后</text>
-<text x="439" y="236" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">提交 4 笔数据复制。</text>
-<text x="439" y="263" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">第 2 项将 rank 1 数据写到 rank 3。</text>
+<text x="439" y="209" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">逐笔调用 cudaMemcpyAsync()。</text>
+<text x="439" y="236" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">返回时这笔复制可能还在队列中。</text>
+<text x="439" y="263" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">第 2 项对应 rank 1 → rank 3。</text>
 <rect x="808" y="150" width="356" height="144" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
 <text x="825" y="180" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">ncclMemOpSync()</text>
 <text x="825" y="209" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">最后提交完成通知和等待。</text>
@@ -26,7 +26,11 @@
 <text x="825" y="263" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">此轮选 completePtrs。</text>
 <path d="M392 223H420" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <path d="M778 223H806" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
-<text x="36" y="330" font-size="20" font-weight="400" fill="#19344c" text-anchor="start">填清单发生在主机。就绪等待发生在 GPU stream 上，主机提交后续复制时可以继续运行。</text>
+<rect x="36" y="322" width="1128" height="122" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="352" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">例子 · rank 3 的 stream 此时还在执行前面的计算</text>
+<text x="53" y="381" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 1 的主机已经调用并返回 cudaMemcpyAsync()，GPU stream 却还在等 rank 3 写就绪标记。</text>
+<text x="53" y="408" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">前面的工作与就绪等待结束后，CUDA 调度该复制执行，8 字节才开始搬运。</text>
+<g transform="translate(0 154)">
 <rect x="36" y="366" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="54" y="391" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">2</text>
 <text x="88" y="391" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">GPU stream 从上往下执行 · 信号槽下标等于发送通知的 rank</text>
@@ -72,7 +76,7 @@
 <path d="M310 964V992H600V1015" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <path d="M890 964V992H600V1015" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <rect x="36" y="1016" width="1128" height="103" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
-<text x="53" y="1046" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">后续排在该 stream 上的工作可以读取接收缓冲区</text>
+<text x="53" y="1046" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">完成同步通过之后 · 后续排在该 stream 上的工作可以读取接收缓冲区</text>
 <text x="53" y="1075" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">等待全部其他 rank 的完成标记后通过。rank 3 的接收槽 [1] 此时已包含 [130, 131]。</text>
 <rect x="36" y="1150" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="54" y="1175" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">3</text>
@@ -89,5 +93,6 @@
 <text x="631" y="1280" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">其他情形下走逐笔 cudaMemcpyAsync()。</text>
 <text x="631" y="1307" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">本例只有 4 笔复制，因此中间不插额外同步。</text>
 <text x="631" y="1334" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">更大消息的批内同步条件见第 5.3 节。</text>
+</g>
 </g>
 </svg>

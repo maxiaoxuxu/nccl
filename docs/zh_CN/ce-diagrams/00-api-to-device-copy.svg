@@ -167,8 +167,8 @@
 <text x="88" y="2229" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">GPU 执行顺序 · 这里才发生 8 字节的显存读写</text>
 <rect x="36" y="2250" width="1128" height="122" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
 <text x="53" y="2280" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">同一 CUDA stream：就绪等待 → 数据复制 → 完成等待</text>
-<text x="53" y="2309" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">主机已提交复制调用，GPU 等就绪条件满足后执行复制。</text>
-<text x="53" y="2336" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">绿色数据写入箭头上方以字节为单位，下面两块是实际源地址与目标地址。</text>
+<text x="53" y="2309" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">cudaMemcpyAsync() 返回表示主机调用结束。若 stream 还在等就绪标记，这笔复制可以仍在排队。</text>
+<text x="53" y="2336" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">就绪同步与前序工作完成、CUDA 将复制调度执行时，才开始显存读写。</text>
 <path d="M600 2373V2400" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <rect x="36" y="2401" width="503" height="125" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
 <text x="53" y="2431" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">源 · rank 1 的 GPU 显存</text>

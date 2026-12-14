@@ -53,12 +53,12 @@
 <path d="M600 980V1008" fill="none" stroke="#21705c" stroke-width="4" marker-end="url(#data)"/>
 <rect x="36" y="1015" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="54" y="1040" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">2</text>
-<text x="88" y="1040" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">GPU 执行时才发生显存读写</text>
+<text x="88" y="1040" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">两条分支汇合在同一个 CUDA stream 上</text>
 <rect x="36" y="1059" width="1128" height="145" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
-<text x="53" y="1089" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">同一条 stream：就绪等待满足 → CUDA 执行数据复制 → 完成同步</text>
-<text x="53" y="1118" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">读 rank 1 的发送槽 [3] → 搬运 8 B → 写 rank 3 的接收槽 [1]。</text>
-<text x="53" y="1145" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">目标地址在窗口注册时就有映射。设备到设备的复制命令用的是这个映射后的设备地址。</text>
-<text x="53" y="1172" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">随后 rank 3 的完成同步通过，排在其后面的工作就可以读取包含 [130, 131] 的接收缓冲区。</text>
+<text x="53" y="1089" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">接口提交后的等待和真正搬运，见图 4</text>
+<text x="53" y="1118" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">逐笔分支每次给 CUDA 一项，批量分支一次给 CUDA 多项。示例里的目标设备地址相同。</text>
+<text x="53" y="1145" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">两条分支提交的复制都排在本次就绪等待之后、完成等待之前。</text>
+<text x="53" y="1172" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">CUDA 图捕获路径中的复制在图执行时才发生。</text>
 <rect x="36" y="1237" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="54" y="1262" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">3</text>
 <text x="88" y="1262" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">源码中还会出现另一种 cudaMemcpyAsync()，看方向和长度就能识别</text>
