@@ -83,7 +83,7 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 ## 3. 什么时候会走复制引擎
 
-第 2 节的 `ncclInfo` 到达 `taskAppend()` 后，函数先查窗口，再决定是否创建 `collCeTaskQueue` 里的复制任务。通过下表条件只代表进入复制引擎路径。调用哪一个 CUDA 复制接口，要到拿到清单之后由第 5.3 节的 `ncclCeLaunchBatchOps()` 决定。
+第 2 节的 `ncclInfo` 到达 `taskAppend()` 后，空集合操作提前返回，单 rank 走 `ncclLaunchOneRank()`。对非空、多 rank 的集合操作，`taskAppend()` 按下表判断是否生成复制引擎任务。**「条件未通过」指第 2580 行的 `&&` 表达式为 `false`，表示本次调用在入队时选了另一条实现路径。**
 
 | 条件 | 2.28.9 的具体判断 |
 | --- | --- |
@@ -99,7 +99,43 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 `ncclDevrFindWindow()` 判断传入的指针值是否落在一个已注册区间内，`ncclDevrGetLsaRankPtr()` 检查对端组内编号和 `offset`。这两个检查没有接收本次传输长度，因此窗口命中仅证明起始地址满足各自检查。各 rank 还要满足对称窗口的偏移约定，窗口范围应覆盖本次所访问的完整数据区间。 [本地窗口查找](../../src/dev_runtime.cc#L952-L964) · [远端地址检查](../../src/dev_runtime.cc#L1024-L1044) · [2.28.9 窗口与零线程块约定](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#window-registration)
 
-未进入复制引擎路径时，`AlltoAll`、`Gather`、`Scatter` 由 `p2pTaskAppend()` 展开成点对点收发任务。`AllGather` 进入 `collTaskAppend()`，由常规集合通信调度继续处理。
+<a id="ce-task-selection"></a>
+
+### 3.1 条件为假时，源码怎样创建通信任务
+
+以下保留 `taskAppend()` 的准入条件与两条分支。发送和接收任务的完整参数见源码。
+
+```cpp
+if (comm->symmetricSupport && comm->nNodes == 1 &&
+    sendWin && recvWin &&
+    (sendWin->winFlags & recvWin->winFlags & NCCL_WIN_COLL_SYMMETRIC) &&
+    comm->config.CTAPolicy == NCCL_CTA_POLICY_ZERO && ceImplemented) {
+  NCCLCHECK(ceCollTaskAppend(comm, info, sendWin, recvWin, opDev));
+} else {
+  // AlltoAll、Gather、Scatter 分别展开为内部点对点任务。
+  // 其余集合操作调用 collTaskAppend(comm, info, opDev)。
+}
+```
+
+| 进入 `else` 后的操作 | `taskAppend()` 添加的任务 |
+| --- | --- |
+| `AlltoAll` | 针对每个 rank `r` 添加一项发送和一项接收。发送按目标 `r` 取 `sendbuff` 的一段，接收按来源 `r` 写 `recvbuff` 的一段。两个缓冲区上的段起点偏移都是 `r * count * ncclTypeSize(datatype)`。循环也包含本 rank。 |
+| `Gather` | 每个 rank 添加一项发往 `root` 的发送任务。`root` 按来源 rank 添加接收任务。 |
+| `Scatter` | `root` 按目标 rank 添加发送任务。每个 rank 添加一项从 `root` 接收的任务。 |
+| 其他集合操作，例如 `AllGather`、`Broadcast`、`AllReduce`、`ReduceScatter` | 调用 `collTaskAppend()`，保留原操作种类并存入 `planner->collSorter`，由后续的集合通信调度处理。 |
+
+**四卡 `AlltoAll` 算例。** 假设每个 rank 的参数都合法，且各 rank 的通信器策略均为 `NCCL_CTA_POLICY_DEFAULT`。第 2580 行的策略等式为假，rank 1 循环到 `r=3` 时，`p2pTaskAppend()` 分别登记「把本地发送槽 `[3]` 交给 rank 3」和「把 rank 3 发来的数据写入本地接收槽 `[3]`」。四卡下每个 rank 共登记四项发送和四项接收。这些 `ncclTaskP2p` 进入 `planner->peers[r]` 的发送或接收队列，后续由 `scheduleP2pTasksToPlan()` 组装计划。应用仍然只调用一次 `ncclAlltoAll()`。 [策略宏](../../src/nccl.h.in#L62-L67) · [分支条件与任务参数](../../src/enqueue.cc#L2573-L2612) · [点对点任务入队](../../src/enqueue.cc#L2395-L2413) · [计划调度](../../src/enqueue.cc#L1465-L1475)
+
+### 3.2 与参数报错、逐笔 CUDA 复制的区别
+
+| 发生位置 | 源码结果 |
+| --- | --- |
+| `ncclEnqueueCheck()` 的 `ArgsCheck()` 返回错误 | 沿错误路径处理，本次调用到不了 `taskAppend()` 的实现选择。 |
+| `taskAppend()` 第 2580 行条件为假 | 合法调用在这里选择非复制引擎的任务构造分支。 |
+| 条件为真后，`ceCollTaskAppend()` 返回错误 | `NCCLCHECK` 传播错误。源码中的 `else` 只由第 2580 行的条件控制。 |
+| 已经进入 `ncclCeLaunchBatchOps()`，但批量接口条件不满足 | 仍然走复制引擎集合路径，按照第 5.3 节调用逐笔 `cudaMemcpyAsync()`。 |
+
+`Broadcast` 的 `ceImplemented` 为 `false`，正常入口走 `collTaskAppend()`。`ceCollTaskAppend()` 内部的 `AllGather || Broadcast` 只负责字节计数换算，`Broadcast` 在正常入口的准入判断处就已转走。 [字节计数换算](../../src/enqueue.cc#L2519-L2530) · [支持列表](../../src/ce_coll.cc#L82-L99) · [常规集合任务入队](../../src/enqueue.cc#L2468-L2491) · [参数检查与入队顺序](../../src/enqueue.cc#L2636-L2658)
 
 源码见 [选择与回退](../../src/enqueue.cc#L2545-L2613)、[版本与类型判断](../../src/ce_coll.cc#L82-L99)、[对称窗口能力赋值](../../src/init.cc#L1376-L1380)、[拓扑分组](../../src/init.cc#L1093-L1110)、[多节点 NVLink 拓扑融合](../../src/graph/topo.cc#L1492-L1529)、[环境变量覆盖](../../src/init.cc#L1745-L1750) 和 [公共接口的缓冲区约定](../../src/nccl.h.in#L452-L492)。
 
@@ -153,7 +189,7 @@ ncclAlltoAll(sendBase, recvbuff, 2, ncclInt32, comm, stream);
 
 ![图 2。从 ncclAlltoAll 到 ncclCeAlltoAll 的函数调用流程，标出资格判定、首次初始化、计划选择和各级任务字段。](ce-diagrams/02-function-call-flow.svg)
 
-**图 2 · 函数调用与参数流。** 总图给出实际调用和返回关系。这里对照三个对象之间的赋值，说明 NCCL 如何把 `count`、指针和 stream 交给具体的复制函数。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
+**图 2 · 函数调用与参数流。** 总图给出实际调用和返回关系。红色「条件未全部满足」标出本算例 `AlltoAll` 的点对点分支，操作对照见[第 3.1 节](#ce-task-selection)。下表说明 `count`、指针和 stream 如何传到复制引擎的提交计划。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
 
 | 参数经过的对象 | 写入的值 | 后续怎样用 |
 | --- | --- | --- |
