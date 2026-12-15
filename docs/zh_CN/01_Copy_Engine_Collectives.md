@@ -23,6 +23,7 @@
 | 读到哪张图 | 沿这条线跟什么 |
 | --- | --- |
 | [图 1 · 窗口注册](#figure-window-registration) | 从 `ncclCommWindowRegister()` 追到对端映射，认清本地 `userPtr`、每个 rank 的地址区域与 `bigOffset`。 |
+| [图 6 · 哪些操作能走复制引擎](#figure-ce-eligibility) | 先查操作是否实现，再看本次调用共同的准入条件，两组都满足才走复制引擎。 |
 | [图 2 · 函数调用流程](#figure-function-call-flow) | 从公开接口进入 `taskAppend()`，沿首次初始化与回退分支，追 `ncclInfo`、`ncclTaskColl` 和 `ceCollArgs`。 |
 | [图 3 · 数据与地址放大图](#figure-alltoall-byte-flow) | 从发送槽 `[3]` 追到 `srcs[2]`、`dsts[2]`、`sizes[2]`，再看 GPU 把 8 字节写到哪一格。 |
 | [图 5 · CUDA 复制接口选择](#figure-cuda-copy-api) | 接图 3 的复制清单，跟到 `cudaMemcpyAsync()` 或 `cudaMemcpyBatchAsync()` 的实际参数。 |
@@ -83,17 +84,44 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 ## 3. 什么时候会走复制引擎
 
+**在 NCCL 2.28.9，只有四种集合通信实现了复制引擎路径。四种操作共用 `taskAppend()` 第 2580 行的同一组准入条件。** 判断分两部分：`ncclCeImplemented()` 看操作类型和驱动版本，外层 `if` 再合上通信器与本次缓冲区条件。满足准入后才生成复制引擎任务。
+
+### 3.1 支持和不支持的集合通信
+
+表中的「支持」指源码提供了该操作的复制引擎实现。本次调用能否选中，还要看第 3.2 节列出的条件。
+
+| 集合通信 | 2.28.9 的复制引擎集合路径 | `ncclLaunchCeColl()` 或常规入口 |
+| --- | --- | --- |
+| `AllGather` 全收集 | 支持 | `ncclCeAllGather()` |
+| `AlltoAll` 全互换 | 支持 | `ncclCeAlltoAll()` |
+| `Gather` 收集到根 rank | 支持 | `ncclCeGather()` |
+| `Scatter` 从根 rank 分发 | 支持 | `ncclCeScatter()` |
+| `Broadcast` 广播，含旧入口 `ncclBcast()` | 不支持 | `ncclBcast()` 调用 `ncclBroadcast()`；常规集合入口调用 `collTaskAppend()`。 |
+| `AllReduce` 全归约 | 不支持 | 由 `collTaskAppend()` 保留归约操作供后续调度。 |
+| `ReduceScatter` 归约分发 | 不支持 | 由 `collTaskAppend()` 保留归约操作供后续调度。 |
+| `Reduce` 归约到根 rank | 不支持 | 由 `collTaskAppend()` 保留归约操作供后续调度。 |
+
+`ncclSend()`、`ncclRecv()` 是点对点操作，在 `taskAppend()` 开头直接调用 `p2pTaskAppend()`。表中的常规入口按非空、多 rank、参数校验有效的集合调用说明。 [`ncclCeImplemented()` 支持列表](../../src/ce_coll.cc#L82-L99) · [`ncclLaunchCeColl()` 分派](../../src/ce_coll.cc#L589-L609) · [广播入口](../../src/collectives.cc#L120-L137) · [点对点分支与常规入口](../../src/enqueue.cc#L2548-L2612)
+
+### 3.2 四种操作共用的准入条件
+
+<a id="figure-ce-eligibility"></a>
+
+![图 6。左侧判断支持列表与驱动，右侧判断通信器与窗口，两组汇合后选择复制引擎或常规入队。](ce-diagrams/06-ce-eligibility.svg)
+
+**图 6 · 复制引擎准入判断。** 两组检查是同一个 `if` 的输入，图 2 从该判断继续跟进 `AlltoAll` 的调用流程。选择以后，四种操作按 `args->func` 分派，各自构造复制清单。 [打开图 6 原图](ce-diagrams/06-ce-eligibility.svg)
+
 第 2 节的 `ncclInfo` 到达 `taskAppend()` 后，空集合操作提前返回，单 rank 走 `ncclLaunchOneRank()`。对非空、多 rank 的集合操作，`taskAppend()` 按下表判断是否生成复制引擎任务。**「条件未通过」指第 2580 行的 `&&` 表达式为 `false`，表示本次调用在入队时选了另一条实现路径。**
 
 | 条件 | 2.28.9 的具体判断 |
 | --- | --- |
-| 参与规模 | `count > 0`，`comm->nRanks > 1`。空操作提前返回，单 rank 经过 `ncclLaunchOneRank()`。 |
-| 操作类型 | `ncclCeImplemented()` 放行 `AllGather`、`AlltoAll`、`Gather`、`Scatter`。例如 `AllReduce` 需要归约运算，此处没有相应的复制引擎实现。 |
-| CUDA 驱动 | `driverVersion >= 12050`，表示驱动报告 CUDA 12.5 或更高版本。批量复制接口另有 CUDA 12.8 的条件，见第 5 节。 |
+| 操作类型和 CUDA 驱动 | `ncclCeImplemented()` 要求驱动版本读取成功、`driverVersion >= 12050`，且操作属于第 3.1 节的四种。它虽收到 `red` 和 `ty`，函数体没有用它们判断。 |
 | 对称窗口能力 | `comm->symmetricSupport` 为真。初始化表达式为 `comm->isAllCudaP2p && ncclParamWinEnable() && ncclCuMemEnable()`，对应本拓扑组所有 rank 对的 CUDA 对等访问、启用窗口和启用虚拟内存功能。 |
 | 拓扑范围 | `comm->nNodes == 1`。`initTransportsRank()` 按每个 rank 的 `topoRanks.ringRecv[0]` 分组计数。多节点 NVLink 下，拓扑融合输入可以来自整个互连组。应以初始化得到的 `comm->nNodes` 为准。官方 2.28.9 文档的支持范围是单一 NVLink 域，包括多节点 NVLink 域。 |
 | 两个缓冲区 | `sendWin` 与 `recvWin` 均可按本次调用的指针查到，且两个窗口都带 `NCCL_WIN_COLL_SYMMETRIC`。可通过 `ncclMemAlloc()` 分配、`ncclCommWindowRegister()` 注册，待窗口注册完成后发起集合通信。 |
 | 通信器策略 | `comm->config.CTAPolicy == NCCL_CTA_POLICY_ZERO`。通过 `ncclCommInitRankConfig()` 设置 `config.CTAPolicy`，或设置 `NCCL_CTA_POLICY=2`。初始化会用已设置的环境变量覆盖配置值。 |
+
+`nvlsSupport` 用于已经入队后的同步方式选择。图捕获状态以及 CUDA 12.8 的构建与驱动版本条件，用于已经进入 `ncclCeLaunchBatchOps()` 后的逐笔或批量选择。两处都在第 2580 行的准入分支之后。 [同步分支](../../src/ce_coll.cc#L191-L225) · [复制接口分支](../../src/ce_coll.cc#L274-L364)
 
 `Gather` 的非根 rank 在公共接口注释中可以不使用 `recvbuff`，`Scatter` 的非根 rank 可以不使用 `sendbuff`。复制引擎分支却在**各 rank 本地**查找两个窗口，要求两边都命中。空指针无法命中窗口；若开启 `NCCL_CHECK_POINTERS`，还可能在 `ArgsCheck()` 处先被拒绝。`Gather` 的非根 rank 还会读取自身 `args->recvBuff` 相对 `recvWin->userPtr` 的位置，用来计算根 rank 的实际目标地址。所有 rank 都需要一致地进入同一条路径，不能把某个 rank 单独没命中窗口当作安全的整组回退。 [可选指针检查](../../src/misc/argcheck.cc#L10-L25) · [检查调用范围](../../src/misc/argcheck.cc#L71-L83) · [按 rank 选择路径](../../src/enqueue.cc#L2573-L2588) · [Gather 非根端寻址](../../src/ce_coll.cc#L565-L574)
 
@@ -101,7 +129,7 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 <a id="ce-task-selection"></a>
 
-### 3.1 条件为假时，源码怎样创建通信任务
+### 3.3 条件为假时，源码怎样创建通信任务
 
 以下保留 `taskAppend()` 的准入条件与两条分支。发送和接收任务的完整参数见源码。
 
@@ -126,7 +154,7 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
 
 **四卡 `AlltoAll` 算例。** 假设每个 rank 的参数都合法，且各 rank 的通信器策略均为 `NCCL_CTA_POLICY_DEFAULT`。第 2580 行的策略等式为假，rank 1 循环到 `r=3` 时，`p2pTaskAppend()` 分别登记「把本地发送槽 `[3]` 交给 rank 3」和「把 rank 3 发来的数据写入本地接收槽 `[3]`」。四卡下每个 rank 共登记四项发送和四项接收。这些 `ncclTaskP2p` 进入 `planner->peers[r]` 的发送或接收队列，后续由 `scheduleP2pTasksToPlan()` 组装计划。应用仍然只调用一次 `ncclAlltoAll()`。 [策略宏](../../src/nccl.h.in#L62-L67) · [分支条件与任务参数](../../src/enqueue.cc#L2573-L2612) · [点对点任务入队](../../src/enqueue.cc#L2395-L2413) · [计划调度](../../src/enqueue.cc#L1465-L1475)
 
-### 3.2 与参数报错、逐笔 CUDA 复制的区别
+### 3.4 与参数报错、逐笔 CUDA 复制的区别
 
 | 发生位置 | 源码结果 |
 | --- | --- |
@@ -189,7 +217,7 @@ ncclAlltoAll(sendBase, recvbuff, 2, ncclInt32, comm, stream);
 
 ![图 2。从 ncclAlltoAll 到 ncclCeAlltoAll 的函数调用流程，标出资格判定、首次初始化、计划选择和各级任务字段。](ce-diagrams/02-function-call-flow.svg)
 
-**图 2 · 函数调用与参数流。** 总图给出实际调用和返回关系。红色「条件未全部满足」标出本算例 `AlltoAll` 的点对点分支，操作对照见[第 3.1 节](#ce-task-selection)。下表说明 `count`、指针和 stream 如何传到复制引擎的提交计划。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
+**图 2 · 函数调用与参数流。** 总图给出实际调用和返回关系。准入检查展开在[图 6](#figure-ce-eligibility)。红色「条件未全部满足」标出本算例 `AlltoAll` 的点对点分支，操作对照见[第 3.3 节](#ce-task-selection)。下表说明 `count`、指针和 stream 如何传到复制引擎的提交计划。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
 
 | 参数经过的对象 | 写入的值 | 后续怎样用 |
 | --- | --- | --- |
