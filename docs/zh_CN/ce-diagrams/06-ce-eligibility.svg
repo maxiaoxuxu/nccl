@@ -22,8 +22,8 @@
 <text x="53" y="408" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">A · ncclCeImplemented()</text>
 <text x="53" y="437" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">驱动版本查询成功，driverVersion ≥ 12050。</text>
 <text x="53" y="464" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">操作列表：AllGather、AlltoAll、Gather、Scatter。</text>
-<text x="53" y="491" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">Broadcast、AllReduce、ReduceScatter、Reduce 返回 false。</text>
-<text x="53" y="518" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">传入的归约操作和数据类型在该函数里未参与判断。</text>
+<text x="53" y="491" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">Broadcast：本版本缺少复制引擎实现分支。</text>
+<text x="53" y="518" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">AllReduce、ReduceScatter、Reduce：需要归约运算。</text>
 <text x="53" y="545" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">以上得到 ceImplemented。</text>
 <rect x="614" y="378" width="550" height="257" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
 <text x="631" y="408" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">B · 本次通信器与缓冲区</text>
@@ -59,9 +59,9 @@
 <text x="88" y="1053" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">复制引擎任务入队以后 · 各操作生成的复制清单不同</text>
 <rect x="36" y="1074" width="1128" height="148" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
 <text x="53" y="1104" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">ncclLaunchCeColl() 按 args-&gt;func 分派</text>
-<text x="53" y="1133" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">AllGather → ncclCeAllGather()；AlltoAll → ncclCeAlltoAll()。</text>
-<text x="53" y="1160" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">Gather → ncclCeGather()；Scatter → ncclCeScatter()。</text>
-<text x="53" y="1187" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">四个函数生成不同的复制清单，共用 ncclCeLaunchBatchOps() 提交。</text>
+<text x="53" y="1133" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">图 2 跟踪 AlltoAll 的计划派发，第 3.1 节列出各操作的具体实现函数。</text>
+<text x="53" y="1160" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">四个函数生成不同的复制清单，共用 ncclCeLaunchBatchOps() 提交。</text>
+<text x="53" y="1187" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">各操作登记多少笔复制、原地复制的地址差异见第 6 节。</text>
 <rect x="36" y="1240" width="1128" height="148" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="53" y="1270" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">后续有两处独立选择</text>
 <text x="53" y="1299" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">nvlsSupport 在 ncclMemOpSync() 中决定单播或多播同步通知，见图 4。</text>

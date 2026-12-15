@@ -57,9 +57,7 @@ comm->symmetricSupport = comm->isAllCudaP2p
 - `ncclParamWinEnable()` 检查是否启用 NCCL 窗口功能。`ncclCuMemEnable()` 检查是否启用 CUDA 虚拟内存功能，NCCL 用它把显存分配映射到自己安排的虚拟地址。
 - `symmetricSupport` 是通信器能力。应用随后要用 `ncclCommWindowRegister(..., NCCL_WIN_COLL_SYMMETRIC)` 注册各 rank 对应的缓冲区，`taskAppend()` 才能根据实际传入的指针找到 `sendWin` 和 `recvWin`。
 
-**对称的是窗口布局和用来寻址的偏移。** 假设 rank 1 的接收窗口从本地指针 `A` 开始，rank 3 的接收窗口从本地指针 `B` 开始。两者各自调用 `ncclAlltoAll()` 时，接收缓冲区可以分别从 `A + 4096`、`B + 4096` 开始，这里的窗口内偏移都为 4096 字节。各 rank 的本地指针值和显存中的数据可以不同。发送缓冲区按同样的规则维护自己的窗口内偏移。
-
-注册带来两层地址关系。应用使用本地指针 `B` 访问 rank 3 的接收窗口，rank 1 则使用自己地址空间里映射到同一段 rank 3 显存的地址。接收窗口的 `userPtr` 记录本地窗口起点，`bigOffset` 记录该窗口在每个 rank 的虚拟地址区域中的共同位置。可直接读写的 rank 组（Load/Store Accessible team，源码简称 `LSA team`）给这套映射提供组内编号。在复制引擎的 `comm->nNodes == 1` 条件下，该组覆盖通信器的全部 rank。
+**对称的是窗口布局和用于通信的偏移。** 对应缓冲区在各自窗口中的偏移一致，各 rank 本地的指针值和数据内容可以不同。第 4.1 节图 1 用 `A + 4096` 和 `B + 4096` 说明怎样找到两个窗口中的同一偏移。可直接读写的 rank 组（Load/Store Accessible team，源码简称 `LSA team`）给这套映射提供组内编号。在 `comm->nNodes == 1` 时，该组覆盖通信器的全部 rank。
 
 源码见 [能力赋值](../../src/init.cc#L1376-L1380)、[CUDA 对等访问检查](../../src/transport.cc#L76-L114)、[窗口成员赋值](../../src/dev_runtime.cc#L463-L496) 和 [可直接读写的 rank 组初始化](../../src/dev_runtime.cc#L57-L80)。对应的注册约定见 [NCCL 2.28.9 对称窗口说明](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#window-registration)。
 
@@ -73,8 +71,8 @@ comm->symmetricSupport = comm->isAllCudaP2p
 | `ncclDevrWindow` | `symWindowCreate()` 记录注册起始地址 `userPtr`、长度 `size`、注册标志 `winFlags`，并把分配区域的偏移与窗口在该分配内的偏移相加，得到 `bigOffset`。 | `ncclDevrFindWindow()` 根据用户指针找到窗口，`ncclDevrGetLsaRankPtr()` 用窗口偏移和目标 rank 计算远端地址。 |
 | `ncclDevrState` 的 `lsaFlatBase`、`bigSize` | `symMemoryMapLsaTeam()` 保留一整段 GPU 虚拟地址空间，起点存入 `lsaFlatBase`。`ncclDevrInitOnce()` 设置每个 rank 的区域步长 `bigSize`。 | 某个 rank 的虚拟区域从 `lsaFlatBase + lsaRank * bigSize` 开始。补上窗口偏移和窗口内偏移，得到目标指针。 |
 | `ncclCeInitTask` | `ceCollTaskAppend()` 首次发现同步资源尚未分配时，把包含 `comm` 的任务放入 `ceInitTaskQueue`。 | `ncclCommGroupRegisterSymmetric()` 取出该任务并调用 `ncclCeInit()`。 |
-| `ncclTaskColl` 和 `collCeTaskQueue` | `ceCollTaskAppend()` 将 `ncclInfo` 的主要字段及窗口查找得到的 `sendWin`、`recvWin` 写入任务。 | `ncclLaunchPrepare()` 从队列逐项取出。每项生成一个 `ncclKernelPlan`，设置 `isCeColl = true`。 |
-| `ncclKernelPlan::ceCollArgs` | `ncclLaunchPrepare()` 填入 `func`、`rootRank`、`nElts`、`eltSize`、`sendBuff`、`recvBuff`、`sendWin`、`recvWin`。 | `ncclLaunchCeColl()` 按 `func` 分派。具体实现用 `nElts * eltSize` 计算字节数，用 `recvWin` 计算远端目标地址。`sendWin` 参与入口的窗口资格检查，并保留在计划参数里。 |
+| `ncclTaskColl` 和 `collCeTaskQueue` | `ceCollTaskAppend()` 保存 `ncclInfo` 的字段及窗口查找得到的 `sendWin`、`recvWin`，并调用 `ncclPlannerSetCapturingGraph()` 记录 stream。 | `ncclLaunchPrepare()` 从队列逐项取出。每项生成一个 `ncclKernelPlan`，设置 `isCeColl = true`。 |
+| `ncclKernelPlan::ceCollArgs` | `ncclLaunchPrepare()` 填入 `func`、`rootRank`、`nElts`、`eltSize`、`sendBuff`、`recvBuff`、`sendWin`、`recvWin`。 | `ncclLaunchCeColl()` 取 `planner.streams->stream` 并按 `func` 分派。具体实现用 `nElts * eltSize` 算字节数，用 `recvWin` 算远端地址。`sendWin` 参与入口的窗口资格检查，并保留在计划参数里。 |
 | `ncclComm::ceColl` | `ncclCeInit()` 设置 `ceSyncWin`、两组同步数组的偏移和指针、初始轮次与批次参数。 | `ncclMemOpSync()` 读取同步窗口和状态。`ncclCeFinalize()` 销毁同步资源。 |
 | `ncclCeBatchOpsParams` | 各操作实现填入 `srcs[]`、`dsts[]`、`sizes[]`，每追加一笔就增加 `numOps`。 | `ncclCeLaunchBatchOps()` 提交实际的 `numOps` 笔复制。编译使用 CUDA 12.8 及以上时，结构体还含有批量接口用的 `attrs`、`attrIdxs`、`numAttrs`。 |
 
@@ -86,22 +84,26 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 **在 NCCL 2.28.9，只有四种集合通信实现了复制引擎路径。四种操作共用 `taskAppend()` 第 2580 行的同一组准入条件。** 判断分两部分：`ncclCeImplemented()` 看操作类型和驱动版本，外层 `if` 再合上通信器与本次缓冲区条件。满足准入后才生成复制引擎任务。
 
-### 3.1 支持和不支持的集合通信
+### 3.1 支持清单与不支持的原因
 
-表中的「支持」指源码提供了该操作的复制引擎实现。本次调用能否选中，还要看第 3.2 节列出的条件。
+`ncclCeImplemented()` 检查操作是否在支持列表里，`ncclLaunchCeColl()` 列出实际可提交的实现。以下将两处 `switch` 与公开接口、设备侧实现对照。 [支持列表](../../src/ce_coll.cc#L82-L99) · [复制引擎分派](../../src/ce_coll.cc#L589-L609)
 
-| 集合通信 | 2.28.9 的复制引擎集合路径 | `ncclLaunchCeColl()` 或常规入口 |
+| 集合通信 | 复制引擎集合路径 | 实现或不支持的原因 |
 | --- | --- | --- |
-| `AllGather` 全收集 | 支持 | `ncclCeAllGather()` |
-| `AlltoAll` 全互换 | 支持 | `ncclCeAlltoAll()` |
-| `Gather` 收集到根 rank | 支持 | `ncclCeGather()` |
-| `Scatter` 从根 rank 分发 | 支持 | `ncclCeScatter()` |
-| `Broadcast` 广播，含旧入口 `ncclBcast()` | 不支持 | `ncclBcast()` 调用 `ncclBroadcast()`；常规集合入口调用 `collTaskAppend()`。 |
-| `AllReduce` 全归约 | 不支持 | 由 `collTaskAppend()` 保留归约操作供后续调度。 |
-| `ReduceScatter` 归约分发 | 不支持 | 由 `collTaskAppend()` 保留归约操作供后续调度。 |
-| `Reduce` 归约到根 rank | 不支持 | 由 `collTaskAppend()` 保留归约操作供后续调度。 |
+| `AllGather` 全收集 | 支持 | `ncclCeAllGather()`。 |
+| `AlltoAll` 全互换 | 支持 | `ncclCeAlltoAll()`。 |
+| `Gather` 收集到根 rank | 支持 | `ncclCeGather()`。 |
+| `Scatter` 从根 rank 分发 | 支持 | `ncclCeScatter()`。 |
+| `Broadcast` 广播（含旧入口 `ncclBcast()`） | 不支持 | 广播只要求把根 rank 的原始数据复制给其他 rank。2.28.9 的支持列表和提交分派均无 `Broadcast` 分支。`ncclBcast()` 也调用 `ncclBroadcast()`。 [广播接口](../../src/nccl.h.in#L377-L403) · [旧入口转发](../../src/collectives.cc#L120-L137) |
+| `AllReduce` 全归约 | 不支持 | 要先按 `op` 合并各 rank 的同位置元素，再让每个 rank 得到完整结果。例如环形实现先用 `directRecvReduceDirectSend()` 做归约，再用 `directRecvCopyDirectSend()` 转发已归约的块。 [接口](../../src/nccl.h.in#L405-L416) · [环形实现](../../src/device/all_reduce.h#L49-L73) |
+| `ReduceScatter` 归约分发 | 不支持 | 各 rank 得到的是**归约后的结果块**。例如环形实现用 `recvReduceSend()` 合并并继续发送，用 `recvReduceCopy()` 写入最终块。 [接口](../../src/nccl.h.in#L418-L434) · [环形实现](../../src/device/reduce_scatter.h#L37-L53) |
+| `Reduce` 归约到根 rank | 不支持 | 根 rank 需要的是所有输入按 `op` 合并后的结果。例如环形实现的中间 rank 用 `recvReduceSend()`，根 rank 用 `recvReduceCopy()`。 [接口](../../src/nccl.h.in#L363-L375) · [环形实现](../../src/device/reduce.h#L39-L51) |
 
-`ncclSend()`、`ncclRecv()` 是点对点操作，在 `taskAppend()` 开头直接调用 `p2pTaskAppend()`。表中的常规入口按非空、多 rank、参数校验有效的集合调用说明。 [`ncclCeImplemented()` 支持列表](../../src/ce_coll.cc#L82-L99) · [`ncclLaunchCeColl()` 分派](../../src/ce_coll.cc#L589-L609) · [广播入口](../../src/collectives.cc#L120-L137) · [点对点分支与常规入口](../../src/enqueue.cc#L2548-L2612)
+**为什么复制解决不了归约。** 两张卡分别有 `2` 和 `3`，设置 `op = ncclSum`，对应结果应为 `5`。`ncclCeCollArgs` 没有归约运算字段，`ncclCeBatchOpsParams` 记录源地址、目标地址、字节数和复制属性。第 5.3 节的 CUDA 调用按这些参数搬数据，无法将 `2` 和 `3` 按 `ncclSum` 合并。 [复制参数结构](../../src/include/ce_coll.h#L35-L56) · [CUDA 提交](../../src/ce_coll.cc#L274-L364)
+
+**为什么源码里还能看到 `Broadcast`。** `ceCollTaskAppend()` 中的 `AllGather || Broadcast` 只做计数到字节的换算。正常入口先调用 `ncclCeImplemented()`，`Broadcast` 在这里返回 `false`，因此不会进入 `ceCollTaskAppend()`。 [计数换算](../../src/enqueue.cc#L2519-L2530) · [路径选择](../../src/enqueue.cc#L2573-L2584)
+
+`ncclSend()`、`ncclRecv()` 在 `taskAppend()` 入口直接登记点对点任务。其他集合通信的常规任务生成规则集中在第 3.3 节。 [点对点入口](../../src/enqueue.cc#L2548-L2555)
 
 ### 3.2 四种操作共用的准入条件
 
@@ -116,22 +118,12 @@ comm->symmetricSupport = comm->isAllCudaP2p
 | 条件 | 2.28.9 的具体判断 |
 | --- | --- |
 | 操作类型和 CUDA 驱动 | `ncclCeImplemented()` 要求驱动版本读取成功、`driverVersion >= 12050`，且操作属于第 3.1 节的四种。它虽收到 `red` 和 `ty`，函数体没有用它们判断。 |
-| 对称窗口能力 | `comm->symmetricSupport` 为真。初始化表达式为 `comm->isAllCudaP2p && ncclParamWinEnable() && ncclCuMemEnable()`，对应本拓扑组所有 rank 对的 CUDA 对等访问、启用窗口和启用虚拟内存功能。 |
+| 对称窗口能力 | `comm->symmetricSupport` 为真。它的组成条件与含义见第 1.1 节。 |
 | 拓扑范围 | `comm->nNodes == 1`。`initTransportsRank()` 按每个 rank 的 `topoRanks.ringRecv[0]` 分组计数。多节点 NVLink 下，拓扑融合输入可以来自整个互连组。应以初始化得到的 `comm->nNodes` 为准。官方 2.28.9 文档的支持范围是单一 NVLink 域，包括多节点 NVLink 域。 |
 | 两个缓冲区 | `sendWin` 与 `recvWin` 均可按本次调用的指针查到，且两个窗口都带 `NCCL_WIN_COLL_SYMMETRIC`。可通过 `ncclMemAlloc()` 分配、`ncclCommWindowRegister()` 注册，待窗口注册完成后发起集合通信。 |
 | 通信器策略 | `comm->config.CTAPolicy == NCCL_CTA_POLICY_ZERO`。通过 `ncclCommInitRankConfig()` 设置 `config.CTAPolicy`，或设置 `NCCL_CTA_POLICY=2`。初始化会用已设置的环境变量覆盖配置值。 |
 
-`nvlsSupport` 用于已经入队后的同步方式选择。图捕获状态以及 CUDA 12.8 的构建与驱动版本条件，用于已经进入 `ncclCeLaunchBatchOps()` 后的逐笔或批量选择。两处都在第 2580 行的准入分支之后。 [同步分支](../../src/ce_coll.cc#L191-L225) · [复制接口分支](../../src/ce_coll.cc#L274-L364)
-
-`Gather` 的非根 rank 在公共接口注释中可以不使用 `recvbuff`，`Scatter` 的非根 rank 可以不使用 `sendbuff`。复制引擎分支却在**各 rank 本地**查找两个窗口，要求两边都命中。空指针无法命中窗口；若开启 `NCCL_CHECK_POINTERS`，还可能在 `ArgsCheck()` 处先被拒绝。`Gather` 的非根 rank 还会读取自身 `args->recvBuff` 相对 `recvWin->userPtr` 的位置，用来计算根 rank 的实际目标地址。所有 rank 都需要一致地进入同一条路径，不能把某个 rank 单独没命中窗口当作安全的整组回退。 [可选指针检查](../../src/misc/argcheck.cc#L10-L25) · [检查调用范围](../../src/misc/argcheck.cc#L71-L83) · [按 rank 选择路径](../../src/enqueue.cc#L2573-L2588) · [Gather 非根端寻址](../../src/ce_coll.cc#L565-L574)
-
-`ncclDevrFindWindow()` 判断传入的指针值是否落在一个已注册区间内，`ncclDevrGetLsaRankPtr()` 检查对端组内编号和 `offset`。这两个检查没有接收本次传输长度，因此窗口命中仅证明起始地址满足各自检查。各 rank 还要满足对称窗口的偏移约定，窗口范围应覆盖本次所访问的完整数据区间。 [本地窗口查找](../../src/dev_runtime.cc#L952-L964) · [远端地址检查](../../src/dev_runtime.cc#L1024-L1044) · [2.28.9 窗口与零线程块约定](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#window-registration)
-
-<a id="ce-task-selection"></a>
-
-### 3.3 条件为假时，源码怎样创建通信任务
-
-以下保留 `taskAppend()` 的准入条件与两条分支。发送和接收任务的完整参数见源码。
+下面是四种操作共同使用的准入判断。
 
 ```cpp
 if (comm->symmetricSupport && comm->nNodes == 1 &&
@@ -144,6 +136,16 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
   // 其余集合操作调用 collTaskAppend(comm, info, opDev)。
 }
 ```
+
+图 6 底部对应入队后的两项选择。CUDA 复制接口见第 5.3 节，单播与多播同步见第 5.4 节。
+
+`Gather` 的非根 rank 在公共接口注释中可以不使用 `recvbuff`，`Scatter` 的非根 rank 可以不使用 `sendbuff`。复制引擎分支却在**各 rank 本地**查找两个窗口，要求两边都命中。空指针无法命中窗口；若开启 `NCCL_CHECK_POINTERS`，还可能在 `ArgsCheck()` 处先被拒绝。`Gather` 的非根 rank 还会读取自身 `args->recvBuff` 相对 `recvWin->userPtr` 的位置，用来计算根 rank 的实际目标地址。所有 rank 都需要一致地进入同一条路径，不能把某个 rank 单独没命中窗口当作安全的整组回退。 [可选指针检查](../../src/misc/argcheck.cc#L10-L25) · [检查调用范围](../../src/misc/argcheck.cc#L71-L83) · [按 rank 选择路径](../../src/enqueue.cc#L2573-L2588) · [Gather 非根端寻址](../../src/ce_coll.cc#L565-L574)
+
+`ncclDevrFindWindow()` 判断传入的指针值是否落在一个已注册区间内，`ncclDevrGetLsaRankPtr()` 检查对端组内编号和 `offset`。这两个检查没有接收本次传输长度，因此窗口命中仅证明起始地址满足各自检查。各 rank 还要满足对称窗口的偏移约定，窗口范围应覆盖本次所访问的完整数据区间。 [本地窗口查找](../../src/dev_runtime.cc#L952-L964) · [远端地址检查](../../src/dev_runtime.cc#L1024-L1044) · [2.28.9 窗口与零线程块约定](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#window-registration)
+
+<a id="ce-task-selection"></a>
+
+### 3.3 条件为假时，源码怎样创建通信任务
 
 | 进入 `else` 后的操作 | `taskAppend()` 添加的任务 |
 | --- | --- |
@@ -159,11 +161,10 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
 | 发生位置 | 源码结果 |
 | --- | --- |
 | `ncclEnqueueCheck()` 的 `ArgsCheck()` 返回错误 | 沿错误路径处理，本次调用到不了 `taskAppend()` 的实现选择。 |
-| `taskAppend()` 第 2580 行条件为假 | 合法调用在这里选择非复制引擎的任务构造分支。 |
 | 条件为真后，`ceCollTaskAppend()` 返回错误 | `NCCLCHECK` 传播错误。源码中的 `else` 只由第 2580 行的条件控制。 |
 | 已经进入 `ncclCeLaunchBatchOps()`，但批量接口条件不满足 | 仍然走复制引擎集合路径，按照第 5.3 节调用逐笔 `cudaMemcpyAsync()`。 |
 
-`Broadcast` 的 `ceImplemented` 为 `false`，正常入口走 `collTaskAppend()`。`ceCollTaskAppend()` 内部的 `AllGather || Broadcast` 只负责字节计数换算，`Broadcast` 在正常入口的准入判断处就已转走。 [字节计数换算](../../src/enqueue.cc#L2519-L2530) · [支持列表](../../src/ce_coll.cc#L82-L99) · [常规集合任务入队](../../src/enqueue.cc#L2468-L2491) · [参数检查与入队顺序](../../src/enqueue.cc#L2636-L2658)
+[参数检查与入队顺序](../../src/enqueue.cc#L2636-L2658)
 
 源码见 [选择与回退](../../src/enqueue.cc#L2545-L2613)、[版本与类型判断](../../src/ce_coll.cc#L82-L99)、[对称窗口能力赋值](../../src/init.cc#L1376-L1380)、[拓扑分组](../../src/init.cc#L1093-L1110)、[多节点 NVLink 拓扑融合](../../src/graph/topo.cc#L1492-L1529)、[环境变量覆盖](../../src/init.cc#L1745-L1750) 和 [公共接口的缓冲区约定](../../src/nccl.h.in#L452-L492)。
 
@@ -217,12 +218,7 @@ ncclAlltoAll(sendBase, recvbuff, 2, ncclInt32, comm, stream);
 
 ![图 2。从 ncclAlltoAll 到 ncclCeAlltoAll 的函数调用流程，标出资格判定、首次初始化、计划选择和各级任务字段。](ce-diagrams/02-function-call-flow.svg)
 
-**图 2 · 函数调用与参数流。** 总图给出实际调用和返回关系。准入检查展开在[图 6](#figure-ce-eligibility)。红色「条件未全部满足」标出本算例 `AlltoAll` 的点对点分支，操作对照见[第 3.3 节](#ce-task-selection)。下表说明 `count`、指针和 stream 如何传到复制引擎的提交计划。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
-
-| 参数经过的对象 | 写入的值 | 后续怎样用 |
-| --- | --- | --- |
-| `ncclInfo` → `ncclTaskColl` | `ceCollTaskAppend()` 从 `info` 复制元素数、类型和原始数据指针，补上 `taskAppend()` 查到的 `sendWin`、`recvWin`，将任务放进 `collCeTaskQueue`。 | `ncclLaunchPrepare()` 在组提交时从队列取任务。调用方的 stream 通过 `ncclPlannerSetCapturingGraph()` 记录到 `planner`。 |
-| `ncclTaskColl` → `ncclKernelPlan::ceCollArgs` | `ncclLaunchPrepare()` 写入 `nElts = task->count`、`eltSize = ncclTypeSize(task->datatype)` 和发送、接收指针及窗口，设置 `plan->isCeColl = true`。 | `doLaunches()` 读 `isCeColl` 选择 `ncclLaunchCeColl()`。该函数读 `ceCollArgs->func`，选 `ncclCeAlltoAll()`，并从 `planner.streams->stream` 取提交用的 stream。 |
+**图 2 · 函数调用与参数流。** [图 6](#figure-ce-eligibility)说明是否进入复制引擎分支，图 2 接着看组提交时怎样派发计划。参数赋值集中在第 2 节，条件为假时如何建任务见[第 3.3 节](#ce-task-selection)。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
 
 显式 NCCL 组由最外层结束触发组提交。本例没有显式外层组，`ncclEnqueueCheck()` 结束内部组。首次使用时还要先处理 `ceInitTaskQueue`，随后才提交复制计划。
 
@@ -353,7 +349,6 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 
 #### 复制命令之外，NCCL 还做了什么
 
-- **准备资源。** 用户提前注册 `sendWin`、`recvWin`，第一次进入复制路径时 `ncclCeInit()` 单独分配 `ceSyncWin`。就绪和完成通知都用同步窗口里的 `uint32_t` 槽位。注册工作详见第 4.1 节。
 - **发布就绪与完成标记。** `comm->nvlsSupport` 为假时，`ncclPrepUCSync()` 构造对端 32 位写，随后在本地用 `CU_STREAM_WAIT_VALUE_EQ` 等各 rank 的标记。为真时，`ncclPrepMCSync()` 用 `cudaMemcpyAsync(..., sizeof(uint32_t), cudaMemcpyHostToDevice, stream)` 写一份 4 字节标记到多播地址，再加本地等待。两个分支都通过 `cuStreamBatchMemOp()` 提交流内存操作。普通执行递增 `ceSeqNum`，图捕获用固定值 `1` 并在等待后追加清零。`useCompletePtr` 切换标记所在的数组。
 - **处理主机和 stream 的收尾。** `ncclCeFreeBatchOpsParams()` 回收本次的主机复制清单。组尾的 `ncclLaunchFinish()` 可在提交用的 stream 上记录 `finishedEvent`，把完成依赖传给设备工作 stream 以及同组其他用户 stream。通信器级 `ceSyncWin` 要到释放时再销毁。
 
@@ -361,20 +356,20 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 
 源码见 [同步窗口初始化](../../src/ce_coll.cc#L23-L48)、[流内存操作](../../src/ce_coll.cc#L101-L235)、[分配与回收复制清单](../../src/ce_coll.cc#L237-L272)、[复制提交顺序与清单回收](../../src/ce_coll.cc#L424-L474)、[组尾 stream 事件](../../src/enqueue.cc#L1691-L1730) 和 [窗口元数据更新](../../src/dev_runtime.cc#L487-L519)。
 
-## 6. 四种集合通信怎样生成复制清单
+## 6. 四种已支持操作的复制清单差异
 
-前面用 `AlltoAll` 走完了一次完整调用。换成其它三个操作，`ncclLaunchCeColl()` 按 `args->func` 换一个构造清单的函数。它们仍调用同一套 `ncclCeLaunchBatchOps()` 和 `ncclMemOpSync()`。对照第 5 节时，重点看下面的**谁填清单、从哪里取数据、写到哪一格**。下表按发送和接收缓冲区分开的调用说明。
+支持列表和派发函数集中在第 3.1 节。这里比较**各 rank 登记的复制笔数和地址安排**。`numOps` 是本 rank 的复制清单项数，所有参与 rank 都提交前后同步。
 
-| 操作 | 谁发起复制 | 每笔搬运对应的数据位置 |
+| 操作 | 本 rank 填几笔 | 源地址和目标位置 |
 | --- | --- | --- |
-| `AllGather` | 每个 rank。 | 每个 rank 向所有接收者传自己的同一段数据，接收端用来源 rank 编号选择槽位。见 [`ncclCeAllGather()`](../../src/ce_coll.cc#L373-L419)。 |
-| `AlltoAll` | 每个 rank。 | 按目标 rank 选择发送段，按来源 rank 选择目标接收槽。见 [`ncclCeAlltoAll()`](../../src/ce_coll.cc#L424-L474)。 |
-| `Scatter` | `rootRank`，其他 rank 参与同步。 | `rootRank` 按目标 rank 选择不同发送段，写入各 rank 的接收缓冲区。见 [`ncclCeScatter()`](../../src/ce_coll.cc#L479-L534)。 |
-| `Gather` | 每个 rank。 | 每个 rank 将自己的数据写入 `rootRank` 的接收缓冲区，目标槽由来源 rank 编号确定。见 [`ncclCeGather()`](../../src/ce_coll.cc#L539-L584)。 |
+| `AllGather` | 通常 `nRanks` 笔；本地源地址等于自己的接收槽地址时，跳过本地一笔。 | 把同一个 `mySendBuff` 写到各接收者按来源 rank 划分的槽。 [`ncclCeAllGather()`](../../src/ce_coll.cc#L373-L415) |
+| `AlltoAll` | 每个 rank `nRanks` 笔，包括本地一笔。 | 第 5 节说明了如何按 `dstRank` 选发送槽，再按来源 rank 选接收槽。 [`ncclCeAlltoAll()`](../../src/ce_coll.cc#L424-L470) |
+| `Gather` | 非根 rank 各一笔；根 rank 若源已位于本地目标槽则零笔，否则一笔。 | 非根 rank 在本地 `recvBuff` 上按来源 rank 算窗口偏移，再映射到根 rank。 [`ncclCeGather()`](../../src/ce_coll.cc#L539-L580) |
+| `Scatter` | 非根 rank 零笔；根 rank 通常 `nRanks` 笔，原地时跳过自己的一笔。 | 根 rank 按目标 rank 取发送段。非原地时写目标接收缓冲区起点；原地偏移见下一小节。 [`ncclCeScatter()`](../../src/ce_coll.cc#L479-L530) |
 
 ### 6.1 原地 `Scatter` 的目的偏移需要单独看
 
-`ncclCeScatter()` 的根 rank 若判定 `isInPlace` 为真，会跳过根本地复制。远端分支将 `dstPtr` 计算为 `myRecvBuff + dstRank * chunkBytes` 再取窗口内偏移；普通分支直接用 `myRecvBuff`。因此，上表的非原地寻址规则只适用于 `isInPlace == false`。 [两个分支的地址计算](../../src/ce_coll.cc#L496-L521)
+`ncclCeScatter()` 的根 rank 若判定 `isInPlace` 为真，会跳过根本地复制。远端分支将 `dstPtr` 计算为 `myRecvBuff + dstRank * chunkBytes` 再取窗口内偏移；普通分支直接用 `myRecvBuff`。 [两个分支的地址计算](../../src/ce_coll.cc#L496-L521)
 
 取 `rootRank=0`、`chunkBytes=8`、各 rank 均通过第 3 节的复制引擎准入检查，接收指针都在各自对应窗口的起点，窗口长度至少为 32 字节，且根 rank 按头文件的原地条件令 `recvBuff == sendBuff`。对 rank 3，普通分支提交的目标是对端接收窗口 `+0`，原地分支会提交到窗口 `+24`。公开头文件写的是每个 rank 接收到自己传入的 `recvbuff`。**在这个输入布局下，2.28.9 原地复制引擎分支计算的目标与接口注释给出的接收起点相差 24 字节。** 主机侧执行提取后的源码函数体、记录复制地址，得到同一差异。真实 CUDA 环境中的运行结果仍待实机验证。 [Scatter 接收与原地约定](../../src/nccl.h.in#L480-L491)
 
