@@ -20,7 +20,7 @@
 
 先看同一张图中**从 `ncclAlltoAll()` 到 `cudaMemcpyAsync()`，再到 rank 3 显存实际写入**的全过程。总图固定走逐笔复制路径，后面的图 1 到图 5 放大总图中的各个阶段。
 
-要判断整次集合通信与机内连接各走哪条路径，先看[第 3 节的两级判断图](#two-level-ce-selection)，再看两机四卡的 [`AlltoAll` 算例](#mixed-node-p2p-copy-engine)或 [`Scatter` 算例](#scatter-two-level-copy-path)。
+要先判断走哪种方式，从[第 3 节的静态总图](#two-level-ce-selection)开始。想追完整的集合复制调用，接着看第 4～6 节。想看两台机器上的机内与跨机任务怎么分开，接着看 [第 3.5 节的 `AlltoAll`](#mixed-node-p2p-copy-engine)和[第 3.6 节的 `Scatter`](#scatter-two-level-copy-path)。
 
 <a id="figure-api-to-device-copy"></a>
 
@@ -98,42 +98,30 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 对 `AlltoAll` 和 `Scatter`，先判断**整次集合通信**是否用 `src/ce_coll.cc`。如果入队时选择点对点收发，才继续判断**这一个发送连接**是否用 `src/transport/p2p.cc` 的复制实现。把「跨机通信器无法进入 `ncclCeAlltoAll()` 或 `ncclCeScatter()`」读成「同机 GPU 都不能用复制引擎」，会漏掉下面图中的连接级分支。
 
-```mermaid
-flowchart TD
-    API["ncclAlltoAll() 或 ncclScatter()"]
-    APPEND["ncclEnqueueCheck() 调用 taskAppend()"]
-    WHOLE{"整个通信器通过第 3.2 节的集合复制条件？"}
-    CE["ceCollTaskAppend() → ncclLaunchCeColl()"]
-    CEAPIS["ncclCeAlltoAll() 或 ncclCeScatter() 构造用户缓冲区复制清单"]
-    P2P["p2pTaskAppend() 添加各对端的收发任务"]
-    TRANSPORT{"selectTransport() 为此连接选哪种传输？"}
-    GPU{"GPU 点对点写连接已启用复制且本笔用 Simple？"}
-    PROXY["p2pSendProxyProgress() 调用 cudaMemcpyAsync()"]
-    KERNEL["GPU 收发内核执行点对点读写"]
-    NET["网络代理调用 ncclNet 的 isend()"]
-    API -->|调用| APPEND
-    APPEND -->|检查| WHOLE
-    WHOLE -->|通过 · 入队后派发| CE
-    CE -->|调用对应函数| CEAPIS
-    WHOLE -->|未通过 · 调用| P2P
-    P2P -->|后续建连阶段| TRANSPORT
-    TRANSPORT -->|GPU 点对点连接| GPU
-    TRANSPORT -->|网络连接| NET
-    GPU -->|满足 · 代理提交跨卡复制| PROXY
-    GPU -->|已建连但复制未启用或使用低延迟协议| KERNEL
-```
+![图 7。NCCL 2.28.9 从 AlltoAll 或 Scatter 入口出发，先判断集合级复制，再分出点对点连接的复制引擎、GPU 内核及网络分支；左侧继续展示两个集合复制函数如何提交同步、解析远端地址和调用 CUDA 复制接口。](ce-diagrams/07-ce-path-selection.svg)
+
+**图 7 · 从公开接口追到实际搬运。** 左侧蓝色是方式 1，右侧绿色是方式 2、灰色是方式 3，橙色是同一次跨机调用内的网络发送。各条分支都标出了选择条件。图中箭头表示函数调用或阶段交接，框内顺序对应源码发起调用的顺序。[打开图 7 原图](ce-diagrams/07-ce-path-selection.svg)
 
 | 实现 | 跨 GPU 的数据由谁搬 | 这一层需要什么 |
 | --- | --- | --- |
-| **集合通信的复制引擎** | CUDA 复制把用户发送缓冲区的数据写到对端用户接收窗口。`plan->isCeColl` 进入 `ncclLaunchCeColl()`，该计划用流内存操作做通信同步。 | 集合操作、驱动、通信器、对称窗口、零线程块策略同时满足第 3.2 节。点对点协议选择和 `NCCL_P2P_USE_CUDA_MEMCPY` 无需参与这次判断。 |
-| **GPU 点对点传输的复制引擎** | 发送内核先写发送 GPU 的协议槽，CPU 代理提交这两个协议槽之间的 CUDA 复制，接收内核再读入用户接收缓冲区。 | 先有一笔点对点发送。连接实际启用写模式复制，消息使用 `NCCL_PROTO_SIMPLE`。它可以是跨机集合通信里的同机子任务。开关和协议条件见第 3.5 节。 |
-| **常规 GPU 点对点传输** | GPU 收发内核的读写指令搬运跨 GPU 的数据。 | 已成功建成 GPU 点对点连接。默认开关为 `0` 时选这套实现。开关为 `1` 但本笔选了低延迟协议时，该笔数据也由设备内核推进。 |
+| **方式 1 · 集合通信的复制引擎** | CUDA 复制把用户发送缓冲区的数据写到对端用户接收窗口。`plan->isCeColl` 进入 `ncclLaunchCeColl()`，该计划用流内存操作做通信同步。 | 集合操作、驱动、通信器、对称窗口、零线程块策略同时满足第 3.2 节。点对点协议选择和 `NCCL_P2P_USE_CUDA_MEMCPY` 无需参与这次判断。 |
+| **方式 2 · GPU 点对点传输的复制引擎** | 发送内核先写发送 GPU 的协议槽，CPU 代理提交这两个协议槽之间的 CUDA 复制，接收内核再读入用户接收缓冲区。 | 先有一笔点对点发送。连接实际启用写模式复制，消息使用 `NCCL_PROTO_SIMPLE`。它可以是跨机集合通信里的同机子任务。开关和协议条件见第 3.5 节。 |
+| **方式 3 · 常规 GPU 点对点传输** | GPU 收发内核的读写指令搬运跨 GPU 的数据。 | 已成功建成 GPU 点对点连接。默认开关为 `0` 时选这套实现。开关为 `1` 但本笔选了低延迟协议时，该笔数据也由设备内核推进。 |
+
+| 图 7 中的路径 | 对应章节 |
+| --- | --- |
+| **方式 1 · 集合通信的复制引擎** | 第 3.1～3.2 节看支持范围和准入条件；第 3.4 节看错误与复制接口分支；第 4 节看窗口注册和派发；第 5 节追到 CUDA 复制及完成同步；第 6 节对照四种集合操作。 |
+| **方式 2 · 点对点传输的复制引擎** | 第 3.3 节从常规收发任务接入；第 3.5 节详解机内 `cudaMemcpyAsync()` 及收发内核如何交接；第 3.6 节将同一逻辑应用到 `Scatter`。 |
+| **方式 3 · 常规 GPU 点对点传输** | 第 3.3 节看收发任务来源；第 3.5 节对照点对点复制未启用或选低延迟协议时怎样搬；第 3.6 节看默认配置下的 `Scatter`。 |
+| **跨机网络分支** | 第 3.5～3.6 节看跨机发送如何与本机的方式 2 或方式 3 并存。 |
 
 图只画两机 NVLink 加网卡场景里关心的 GPU 点对点与网络连接。若点对点建连返回错误，沿建连错误处理；它和「连接成功，消息使用低延迟协议」是两种情况。两个复制入口的条件分别见 [集合入队](../../src/enqueue.cc#L2548-L2612) · [组提交派发](../../src/group.cc#L299-L315) · [连接选择](../../src/transport.cc#L14-L37) · [点对点代理进度](../../src/transport/p2p.cc#L750-L798)。
 
 **在 NCCL 2.28.9，只有四种集合通信实现了复制引擎路径。四种操作共用 `taskAppend()` 第 2580 行的同一组准入条件。** 判断分两部分：`ncclCeImplemented()` 看操作类型和驱动版本，外层 `if` 再合上通信器与本次缓冲区条件。满足准入后才生成复制引擎任务。
 
 ### 3.1 支持清单与不支持的原因
+
+**图 7 · 方式 1。** 本节的支持列表对应集合级 `ce_coll.cc` 的入口。
 
 `ncclCeImplemented()` 检查操作是否在支持列表里，`ncclLaunchCeColl()` 列出实际可提交的实现。以下将两处 `switch` 与公开接口、设备侧实现对照。 [支持列表](../../src/ce_coll.cc#L82-L99) · [复制引擎分派](../../src/ce_coll.cc#L589-L609)
 
@@ -155,6 +143,8 @@ flowchart TD
 `ncclSend()`、`ncclRecv()` 在 `taskAppend()` 入口直接登记点对点任务。其他集合通信的常规任务生成规则集中在第 3.3 节。 [点对点入口](../../src/enqueue.cc#L2548-L2555)
 
 ### 3.2 四种操作共用的准入条件
+
+**图 7 · 方式 1 的准入。** 这里是总图第一关的完整条件。
 
 <a id="figure-ce-eligibility"></a>
 
@@ -196,6 +186,8 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
 
 ### 3.3 条件为假时，源码怎样创建通信任务
 
+**图 7 · 转向方式 2、方式 3 或网络分支。** 对 `AlltoAll`、`Gather` 和 `Scatter`，此处先产生点对点任务，具体搬运方式由后续连接和协议选择决定。
+
 | 进入 `else` 后的操作 | `taskAppend()` 添加的任务 |
 | --- | --- |
 | `AlltoAll` | 针对每个 rank `r` 添加一项发送和一项接收。发送按目标 `r` 取 `sendbuff` 的一段，接收按来源 `r` 写 `recvbuff` 的一段。两个缓冲区上的段起点偏移都是 `r * count * ncclTypeSize(datatype)`。循环也包含本 rank。 |
@@ -206,6 +198,8 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
 **四卡 `AlltoAll` 算例。** 假设每个 rank 的参数都合法，且各 rank 的通信器策略均为 `NCCL_CTA_POLICY_DEFAULT`。第 2580 行的策略等式为假，rank 1 循环到 `r=3` 时，`p2pTaskAppend()` 分别登记「把本地发送槽 `[3]` 交给 rank 3」和「把 rank 3 发来的数据写入本地接收槽 `[3]`」。四卡下每个 rank 共登记四项发送和四项接收。这些 `ncclTaskP2p` 进入 `planner->peers[r]` 的发送或接收队列，后续由 `scheduleP2pTasksToPlan()` 组装计划。应用仍然只调用一次 `ncclAlltoAll()`。 [策略宏](../../src/nccl.h.in#L62-L67) · [分支条件与任务参数](../../src/enqueue.cc#L2573-L2612) · [点对点任务入队](../../src/enqueue.cc#L2395-L2413) · [计划调度](../../src/enqueue.cc#L1465-L1475)
 
 ### 3.4 与参数报错、逐笔 CUDA 复制的区别
+
+**图 7 · 方式 1 的错误和接口分支。** 参数检查发生在路径选择之前，逐笔复制发生在进了方式 1 之后。
 
 | 发生位置 | 源码结果 |
 | --- | --- |
@@ -220,6 +214,8 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
 <a id="mixed-node-p2p-copy-engine"></a>
 
 ### 3.5 两台机器各两张卡，机内的发送怎样单独用复制引擎
+
+**图 7 · 重点讲方式 2。** 同一拓扑也用来对照方式 3 和跨机网络分支。
 
 假设机器 A 上是 rank 0、rank 1，机器 B 上是 rank 2、rank 3。两台机器各有独立的 NVLink 域，跨机使用 InfiniBand 或 RoCE。四个 rank 共用一个通信器，`comm->nNodes == 2`。这一节只跟踪 rank 0 发出的两个数据段。第 4～6 节继续讲第 3.2 节通过时的 `ncclCeAlltoAll()`。
 
@@ -277,11 +273,15 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 
 `buffSlot = (sub->base + sub->transmitted) % NCCL_STEPS`。此处的 `stepSize = proxyState->buffSizes[NCCL_PROTO_SIMPLE] / NCCL_STEPS` 是协议缓冲区相邻槽起点的距离，`size` 是本槽有效数据长度。两边的偏移量用于各自的协议缓冲区。对比表中的 `segmentBytes` 用于选应用缓冲区里的 rank 数据段。一次 `cudaMemcpyAsync()` 提交一个就绪槽，发送内核和接收内核仍在本次集合通信的计划中。
 
+**对照方式 3。** 如果点对点连接成功而复制开关保持默认关闭，组提交通常走 `ncclLaunchKernel()`，设备收发工作进入 `runSend()` 和 `runRecv()`，分别调用 `directSend()` 和 `directRecv()`。按照该连接的读或写模式，由 GPU 内核跨卡读写。若连接配置了方式 2 但本笔选择低延迟协议，代理在协议检查处跳过 `cudaMemcpyAsync()`，这笔数据同样由设备内核推进。 [组提交](../../src/group.cc#L299-L311) · [设备收发和协议选择](../../src/device/sendrecv.h#L15-L46) · [发送侧协议选择](../../src/device/sendrecv.h#L149-L170) · [代理跳过低延迟协议](../../src/transport/p2p.cc#L762-L772)
+
 连接日志中的 `via P2P/CUMEM/CE` 或 `via P2P/IPC/CE` 反映发送连接已配置复制模式。要确认某笔数据进入 `cudaMemcpyAsync()`，还需核对该笔发送选用的协议，或查看 CUDA 运行轨迹。该开关也会使此版本的 `ncclCommRegister()`、`ncclCommGraphRegister()` 跳过用户缓冲区注册，需要把这一点纳入性能对比。 [连接日志](../../src/transport/p2p.cc#L382-L399) · [用户缓冲区注册](../../src/register/register.cc#L116-L135)
 
 <a id="scatter-two-level-copy-path"></a>
 
 ### 3.6 用同一张判断图追踪 `Scatter`
+
+**图 7 · 用 `Scatter` 对照三种方式。** 跨机通信器展开为点对点，单一受支持的 NVLink 域满足全部准入条件时才进方式 1。
 
 沿用第 3.5 节的 rank 布局，取 `root=0`，采用非原地缓冲区。`count` 是每个 rank 接收的元素数。设 `chunkBytes = count * ncclTypeSize(datatype)`，根 rank 的应用发送缓冲区按目标 rank 划段，每个接收 rank 都从自己应用的 `recvbuff` 起点写入。与 `AlltoAll` 不同的是发送者只有 root，传输层的连接判断沿用同一套逻辑。 [接口定义](../../src/nccl.h.in#L480-L492) · [公共入口](../../src/collectives.cc#L179-L190)
 
@@ -298,6 +298,8 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 **非 root 的参数注意点。** 普通 `Scatter` 的公开约定允许非 root 的 `sendbuff` 不参与发送。要让整个操作走集合复制引擎，`taskAppend()` 仍要求每个 rank 的 `sendbuff` 和 `recvbuff` 都命中相应对称窗口。即使非 root 不提交数据复制，传空发送指针也会使该 rank 的窗口检查失败。不能依靠各 rank 各自回退来运行同一次 `Scatter`。原地偏移另见第 6.1 节。 [每个 rank 的窗口检查](../../src/enqueue.cc#L2573-L2582) · [根端才生成复制项](../../src/ce_coll.cc#L496-L530)
 
 ## 4. 一次调用如何走到 `ncclCeAlltoAll()`
+
+**图 7 · 方式 1。** 第 4.1 节准备用户缓冲区的对称窗口，第 4.2 节从公开接口追到集合复制函数。
 
 第 3 节的条件检查使用已注册窗口。本节先回到应用的窗口准备，再顺着已通过检查的复制任务追到 `ncclCeAlltoAll()` 对 `ceCollArgs` 的使用。这是总图的第 1、2 段。
 
@@ -358,6 +360,8 @@ ncclAlltoAll(sendBase, recvbuff, 2, ncclInt32, comm, stream);
 源码见 [接口封装](../../src/collectives.cc#L94-L105)、[条件选择](../../src/enqueue.cc#L2572-L2588)、[登记 stream](../../src/enqueue.cc#L2340-L2366)、[复制任务入队](../../src/enqueue.cc#L2497-L2542)、[组提交顺序](../../src/group.cc#L539-L605)、[同步窗口初始化](../../src/ce_coll.cc#L23-L48)、[计划赋值](../../src/enqueue.cc#L1438-L1454)、[提交函数选择](../../src/group.cc#L288-L319)、[分派到具体操作](../../src/ce_coll.cc#L589-L609) 和 [同步资源回收](../../src/ce_coll.cc#L56-L79)。
 
 ## 5. 跟着 `ncclCeAlltoAll()` 搬运两个整数
+
+**图 7 · 方式 1。** 从 `ncclCeAlltoAll()` 继续往下，跟踪一笔用户数据如何进入复制清单、提交 CUDA 复制并完成同步。
 
 第 4.2 节从计划交来的 `args` 含有原始缓冲区指针、窗口描述、`nElts`、`eltSize`。接下来看 `ncclCeAlltoAll()` 怎样用这些字段得到 `srcPtr` 和 `peerRecvBuff`，将两者填进清单，然后把清单提交给 CUDA。这是总图的第 3 到第 5 段。
 
@@ -487,6 +491,8 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 
 ## 6. 四种已支持操作的复制清单差异
 
+**图 7 · 方式 1。** 这里对照四个集合复制函数如何填用户缓冲区地址和复制长度。
+
 支持列表和派发函数集中在第 3.1 节。这里比较**各 rank 登记的复制笔数和地址安排**。`numOps` 是本 rank 的复制清单项数，所有参与 rank 都提交前后同步。
 
 | 操作 | 本 rank 填几笔 | 源地址和目标位置 |
@@ -503,6 +509,8 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 取 `rootRank=0`、`chunkBytes=8`、各 rank 均通过第 3 节的复制引擎准入检查，接收指针都在各自对应窗口的起点，窗口长度至少为 32 字节，且根 rank 按头文件的原地条件令 `recvBuff == sendBuff`。对 rank 3，普通分支提交的目标是对端接收窗口 `+0`，原地分支会提交到窗口 `+24`。公开头文件写的是每个 rank 接收到自己传入的 `recvbuff`。**在这个输入布局下，2.28.9 原地复制引擎分支计算的目标与接口注释给出的接收起点相差 24 字节。** 主机侧执行提取后的源码函数体、记录复制地址，得到同一差异。真实 CUDA 环境中的运行结果仍待实机验证。 [Scatter 接收与原地约定](../../src/nccl.h.in#L480-L491)
 
 ## 7. 本次源码核查结果
+
+**图 7 · 核查范围。** 下表的主机侧复制调用验证针对方式 1；方式 2、方式 3 和跨机网络分支的判断依据见第 3.3～3.6 节。
 
 | 核查项 | 验证方法与结论 |
 | --- | --- |
