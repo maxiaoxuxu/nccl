@@ -707,10 +707,32 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 | NCCL 2.23.4（`v2.23.4-1`） | 已有方式 2。默认关闭的 `NCCL_P2P_USE_CUDA_MEMCPY` 启用后，`p2pSendConnect()` 把发送内核的目的地址换成 `ceDevBuff`。CPU 代理只在 Simple 协议下从 `ceDevBuff` 向 `recvFifo` 提交设备到设备复制，等事件完成后推进接收侧 `tail`。 |
 | NCCL 2.27.7（`v2.27.7-1`） | 保留这套连接级复制。与 2.23.4、2.28.9 对照，`p2pSendConnect()`、`initCeOperation()` 和 `p2pSendProxyProgress()` 的函数体逐行一致。 |
 | NCCL 2.28.9 | 同时保留连接级实现，并提供 2.28 系列引入的零线程块集合通信实现。后者用对称窗口取得远端用户缓冲区地址，并走 `src/ce_coll.cc`。 |
+| NCCL 2.32.7（`v2.32.7-1`） | **方式 2 的数据路径沿用 2.28.9。** 连接级开关默认仍是 `0`，Simple 协议下由 CPU 代理提交设备到设备复制。集合层还支持跨网络的分层零线程块 `AlltoAll` 和 `AllGather`，由机内复制引擎和机间远程内存访问代理配合。 |
 
 [2.12.12 环形归约原语](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/collectives/device/all_reduce.h#L290-L325) · [2.12.12 点对点传输表](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/transport/p2p.cc#L1017-L1022) · [2.12.12 单 rank 分支](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/enqueue.cc#L1914-L1921) · [2.23.4 发送连接配置](https://github.com/NVIDIA/nccl/blob/v2.23.4-1/src/transport/p2p.cc#L488-L524) · [2.23.4 代理进度](https://github.com/NVIDIA/nccl/blob/v2.23.4-1/src/transport/p2p.cc#L753-L808) · [2.27.7 传输开关](https://github.com/NVIDIA/nccl/blob/v2.27.7-1/src/transport/p2p.cc#L114-L117) · [2.27.7 安装代理](https://github.com/NVIDIA/nccl/blob/v2.27.7-1/src/transport/p2p.cc#L1209-L1220) · [2.28.9 官方零线程块条件](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#zero-cta-optimization)
 
 比较范围是点对点复制的核心流程。2.23.4 到 2.28.9 的周边实现有变化，例如拓扑检查参数，以及接收端导入共享内存时传给 `ncclShmImportShareableBuffer()` 的参数。2.28 新增的方式 1 是整次集合的零线程块复制，与 2.23.4 已有的逐连接复制分别从不同的代码入口提交。 [2.23.4 接收端映射](https://github.com/NVIDIA/nccl/blob/v2.23.4-1/src/transport/p2p.cc#L528-L550) · [2.28.9 接收端映射](../../src/transport/p2p.cc#L525-L547)
+
+#### 2.28.9 → 2.32.7 · 方式 2 的收发路径
+
+**`NCCL_P2P_USE_CUDA_MEMCPY=1` 仍启用方式 2。** `initCeOperation()` 安装 `p2pSendProxyConnect()` 和 `p2pSendProxyProgress()`。连接先要选中 GPU 点对点传输，启用复制时发送端建连会选写模式，并排除需要中间 GPU 的点对点路径。`p2pSendConnect()` 先把对端 Simple 缓冲区地址交给代理作为 `recvFifo`，再把发送内核使用的 Simple 缓冲区地址改成发送卡本地 `ceDevBuff`。 [开关默认值与拓扑分支](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/transport/p2p.cc#L122-L154) · [发送写模式](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/transport/p2p.cc#L402-L428) · [地址改写](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/transport/p2p.cc#L573-L590) · [安装回调](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/transport/p2p.cc#L1512-L1522)
+
+1. 发送 GPU 内核把应用 `sendbuff` 的数据写进本卡 `ceDevBuff`，并发布协议槽就绪。
+2. **CPU 代理的 `p2pSendProxyProgress()` 调用 `cudaMemcpyAsync(..., cudaMemcpyDeviceToDevice, ...)`**，把 `ceDevBuff` 的这一槽复制到对端 `recvFifo` 中。只有 `NCCL_PROTO_SIMPLE` 执行这次复制。代理等槽对应的事件完成后推进接收侧 `tail`。
+3. 接收 GPU 内核根据 `tail` 读取本卡 `recvFifo`，再写应用 `recvbuff`。两端 GPU 内核仍占用流式多处理器，复制引擎负责步骤 2。 [2.28.9 代理进度](../../src/transport/p2p.cc#L750-L798) · [2.32.7 代理进度](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/transport/p2p.cc#L855-L911) · [2.32.7 点对点收发内核](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/device/sendrecv.h#L16-L49)
+
+源码中可见两处配套变化。`ceDevBuff` 的申请和释放传入 `proxyState->memManager`。查询槽事件时，`cudaEventQuery()` 的返回码经 `CUDACLEARERROR()` 清理 CUDA 运行时错误状态后原样返回，代理依旧只在查询返回 `cudaSuccess` 时推进 `tail`。 [2.28.9 分配](../../src/transport/p2p.cc#L632-L641) · [2.32.7 分配](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/transport/p2p.cc#L699-L715) · [2.32.7 释放](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/transport/p2p.cc#L800-L810) · [错误清理定义](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/include/checks.h#L45-L54)
+
+#### 2.32.7 · 两台机器的 `AlltoAll` 怎样分配机内与机间数据
+
+2.30 系列已加入分层零线程块集合实现。2.32.7 中，若本次调用的有效线程块策略含 `NCCL_CTA_POLICY_ZERO`，且 `ncclHierCeAvailable()` 通过，任务由 `ceCollTaskAppend()` 入队，执行时走 `ncclLaunchCeColl()` → `ncclHierCeAlltoAll()`。分层实现支持 `AlltoAll` 和 `AllGather`。选择依据包括 CUDA 驱动版本检查结果至少为 12.5、收发缓冲区均注册对称窗口且窗口无主机内存段、同机所有 rank 都能通过本地可直接寻址团队访问、机间远程内存访问代理可用。`AlltoAll` 还要求 `comm->rmaBaseStride == 1`，即能寻址所有 rank。 [入队条件](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/enqueue/enqueue.cc#L3485-L3509) · [驱动条件](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L175-L190) · [分层准入](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L888-L942) · [执行分派](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L2542-L2564)
+
+| 以 rank 0 为发送方 | 2.32.7 分层 `AlltoAll` 的源码路径 |
+| --- | --- |
+| 给同机 rank 1 的数据 | `ncclHierCeAlltoAll()` 用 `ncclDevrGetLsaRankPtr()` 取得 rank 1 的应用 `recvbuff` 中对应槽的地址，再调用 `ncclCeLaunchBatchOps()` 提交从 rank 0 应用 `sendbuff` 到该地址的设备复制。 [机内复制](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L2397-L2420) |
+| 给另一台机器的 rank 2 的数据 | `ncclHierCeAlltoAll()` 从两个对称窗口计算源、目的偏移，由 `ncclRmaProxyPutBuildOp()` 生成远程写任务，机间代理经网络推进传输。 [跨机远程写](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L2355-L2395) |
+
+同一次集合中，两类目标由 `ncclHierCeAlltoAll()` 分开生成任务。机内复制走集合级复制清单，机间远程写走网络代理，整次操作通过用户流上的内存等待与同步交接。第 3 节的方式 2 则仍由常规收发内核和 `p2pSendProxyProgress()` 共同完成。 [分层执行顺序](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L2223-L2233) · [官方零线程块条件](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2327/user-guide/docs/usage/bufferreg.html#zero-cta-optimization)
 
 ### 6.2 源码核查结果
 
