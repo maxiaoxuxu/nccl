@@ -20,16 +20,29 @@
 
 <a id="ce-two-copy-entrypoints"></a>
 
-### 两个 `cudaMemcpyAsync()` 分别在搬什么
+### 方式 1、方式 2、方式 3 分别是什么
 
-| 比较项 | 方式 1 · 集合通信的复制引擎 | 方式 2 · 点对点传输的复制引擎 |
+这三个编号贯穿首图、图 7 和后续章节。先看整次集合通信是否能直接用复制引擎。如果拆成点对点收发，再看同机这笔数据由复制引擎搬，还是由 GPU 内核搬。
+
+| 方式 | 谁执行跨 GPU 搬运 | 数据从哪里搬到哪里 |
 | --- | --- | --- |
-| **何时选中** | `taskAppend()` 为整次集合调用选实现。满足对称窗口、通信器范围、操作和驱动等条件，并设置 `NCCL_CTA_POLICY_ZERO`，才进入 `ceCollTaskAppend()`。 | 已进入点对点收发路径。初始化读取默认关闭的 `NCCL_P2P_USE_CUDA_MEMCPY`，启用时注册发送代理回调。该发送实际选中支持复制的 GPU 点对点写连接，且使用 `NCCL_PROTO_SIMPLE`，代理才提交数据复制。 |
-| **谁调用 CUDA** | 组提交调用 `ncclLaunchCeColl()`，再调用 `ncclCeAlltoAll()` 等集合实现。集合实现调用 `ncclCeLaunchBatchOps()`，按 CUDA 条件选择逐笔或批量接口。 | CPU 代理的 `progressOps()` 通过 `op->progress` 调用 `p2pSendProxyProgress()`，由它在发送代理专用的 CUDA stream 上调用 `cudaMemcpyAsync()`。 |
-| **传进去的两个地址是什么** | 源是应用的 `sendbuff` 数据段，目标是根据对称窗口偏移得到的对端应用 `recvbuff` 地址。 | 源是发送 GPU 上的 `ceDevBuff` 协议槽，目标是对端 GPU 上的 `recvFifo` 协议槽。发送内核先写本地槽，接收内核最后把对端协议槽读入应用 `recvbuff`。 |
-| **谁保证接收方可以读** | 集合函数在复制前后调用 `ncclMemOpSync()`，在 stream 上衔接参与 rank 的就绪和完成。该集合计划直接进入 `ncclLaunchCeColl()`，无需提交 NCCL 收发内核。 | 发送代理在复制流记录事件，`cudaEventQuery()` 成功后推进接收侧 `tail`。收发仍由 NCCL 设备内核处理，只有跨 GPU 的槽间复制交给复制引擎。 |
+| **方式 1 · 零线程块集合通信** | 集合提交代码把整个复制清单交给 CUDA，使用复制引擎。 | **应用发送缓冲区 → 对端应用接收缓冲区** |
+| **方式 2 · 点对点传输使用复制引擎** | 发送 CPU 代理提交 CUDA 复制。GPU 收发内核仍负责两端准备和取走数据。 | **本卡协议槽 `ceDevBuff` → 对端协议槽 `recvFifo`** |
+| **方式 3 · 常规 GPU 点对点传输** | **GPU 收发内核的读写指令**直接执行跨 GPU 搬运。 | 通过对端协议缓冲区，或在缓冲区注册等条件满足时直接访问对端应用缓冲区。 |
 
-「安装 `p2pSendProxyProgress()`」指 `initCeOperation()` 给 `p2pTransport.send.proxyProgress` 设置函数指针，供使用这个传输的连接调度。安装回调和实际发起复制发生在不同阶段；实际提交前还要等发送 GPU 发布当前槽的字节数及进度。**两个开关也在不同层级生效。** 关闭点对点复制开关时，符合条件的集合调用依然可以走方式 1；跨两台普通 InfiniBand/RoCE 机器的集合调用，可以在拆成收发任务后对同机发送使用方式 2。方式 3 是由 GPU 内核完成跨卡读写的常规点对点路径。[集合入队条件](../../src/enqueue.cc#L2573-L2589) · [组提交分派](../../src/group.cc#L299-L310) · [注册代理回调](../../src/transport/p2p.cc#L1134-L1144) · [代理保存目标地址和创建流](../../src/transport/p2p.cc#L687-L697) · [函数指针调用](../../src/proxy.cc#L754-L762) · [复制与完成通知](../../src/transport/p2p.cc#L750-L798)
+#### 方式 1 · 整次集合通信由复制引擎搬数据
+
+`taskAppend()` 判断整次集合调用。支持的操作、CUDA 驱动、通信器范围、对称窗口和 `NCCL_CTA_POLICY_ZERO` 都符合第 3.2 节时，组提交走 `ncclLaunchCeColl() → ncclCeAlltoAll() / ncclCeScatter() → ncclCeLaunchBatchOps()`。后者调用 `cudaMemcpyAsync()` 或 `cudaMemcpyBatchAsync()`，把数据从用户发送段写入对端用户接收段。集合函数通过 `ncclMemOpSync()` 衔接就绪和完成，这个集合计划无需提交 NCCL 收发内核。**首图和第 4～6 节讲的就是方式 1。** [入队条件](../../src/enqueue.cc#L2573-L2589) · [提交分派](../../src/group.cc#L299-L310) · [复制清单与完成同步](../../src/ce_coll.cc#L424-L470)
+
+#### 方式 2 · GPU 内核管两端，复制引擎搬中间一段
+
+集合通信已拆成点对点任务。初始化设置 `NCCL_P2P_USE_CUDA_MEMCPY=1` 时，`initCeOperation()` 把 `p2pSendProxyProgress()` 注册到 `p2pTransport.send.proxyProgress`。本笔发送还得选中支持复制的 GPU 点对点写连接，并用 `NCCL_PROTO_SIMPLE`。实际执行时，发送内核把数据写进本卡 `ceDevBuff` 并发布长度与进度，CPU 代理在自己的 CUDA stream 上调用 `cudaMemcpyAsync()` 写到对端 `recvFifo`。复制事件完成后，代理推进接收侧 `tail`，接收内核才把数据读入用户 `recvbuff`。**第 3.5 节细化了这段交接。** [回调注册](../../src/transport/p2p.cc#L1134-L1144) · [发送连接更换缓冲区](../../src/transport/p2p.cc#L485-L520) · [代理调用](../../src/proxy.cc#L754-L762) · [复制与事件](../../src/transport/p2p.cc#L750-L798)
+
+#### 方式 3 · GPU 内核自己跨卡读写
+
+集合通信同样已拆成点对点任务，机内连接也已经成功选为 GPU 点对点传输。默认 `NCCL_P2P_USE_CUDA_MEMCPY=0` 时，由设备收发内核搬运。即便开启了方式 2 的开关，本笔消息若选 `NCCL_PROTO_LL`，代理也会跳过 CUDA 复制，仍由设备内核处理。执行链从 `ncclLaunchKernel()` 进入设备收发工作，发送侧 `runSend()` 调用 `directSend()`，接收侧 `runRecv()` 调用 `directRecv()`。GPU 指令可经 NVLink 访问对端显存。**第 3.5 节有对照，第 3.6 节有默认配置的 `Scatter` 算例。** [默认开关](../../src/transport/p2p.cc#L114-L117) · [设备收发函数](../../src/device/sendrecv.h#L15-L46) · [低延迟协议选择](../../src/enqueue.cc#L806-L835) · [代理跳过非 Simple](../../src/transport/p2p.cc#L762-L772)
+
+在两台机器各有独立 NVLink 域、机器之间走 InfiniBand 或 RoCE 的例子里，`AlltoAll` 或 `Scatter` 的同机发送走方式 2 或方式 3。跨机发送由网络代理与网卡处理，对应图 7 的橙色网络分支。两类发送可以出现在同一次调用中。
 
 首图放大 **方式 1 的逐笔复制算例**。从 `ncclAlltoAll()` 经 `ncclCeAlltoAll()` 和 `ncclCeLaunchBatchOps()`，追到 rank 3 的用户接收槽。首图中的 8 字节用来跟踪用户数据。在方式 2 中，同样大小的消息若选中 `NCCL_PROTO_LL`，代理会跳过 CUDA 复制。[点对点协议选择](../../src/enqueue.cc#L806-L835) · [代理协议检查](../../src/transport/p2p.cc#L762-L772)
 
@@ -115,7 +128,7 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 **图 7 · 从公开接口追到实际搬运。** 左侧蓝色是方式 1，右侧绿色是方式 2、灰色是方式 3，橙色是同一次跨机调用内的网络发送。各条分支都标出了选择条件。图中箭头表示函数调用或阶段交接，框内顺序对应源码发起调用的顺序。[打开图 7 原图](ce-diagrams/07-ce-path-selection.svg)
 
-两种复制入口的提交函数、缓冲区和同步方式见[文档开头的对照表](#ce-two-copy-entrypoints)。下面按图 7 查阅对应章节。
+三种方式的执行条件、调用函数和缓冲区见[首图前的对照说明](#ce-two-copy-entrypoints)。下面按图 7 查阅对应章节。
 
 | 图 7 中的路径 | 对应章节 |
 | --- | --- |
