@@ -546,6 +546,34 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 
 **「加载内核」和「加载本次工作」是两件事。** CUDA 加载的是构建时编入的设备代码，NCCL 初始化会用 `cudaFuncGetAttributes()` 查询它，提交时用 `cudaGetFuncBySymbol()` 获取入口句柄。NCCL 的 `uploadWork()` 传的是本次通信的地址、长度等工作描述，能放下则放在内核参数内，否则放在工作队列缓冲区或持久设备缓冲区。GPU 的 `loadWorkBatchToShmem()` 再把对应批次的描述读进共享内存，读完才开始执行收发。 [准备参数](../../src/enqueue.cc#L182-L200) · [上传工作描述](../../src/enqueue.cc#L1151-L1214) · [持久设备缓冲区](../../src/enqueue.cc#L1221-L1242) · [设备装入批次](../../src/device/common.h#L357-L390)
 
+<a id="p2p-ce-sm-scope"></a>
+
+#### 为什么方式 2 还有收发内核，占用哪些 SM 工作
+
+**方式 1 的「零线程块」针对整个 NCCL 集合通信计划。方式 2 的开关只把 GPU 到 GPU 的一段搬运交给复制引擎。** 这是两个不同位置的选择。前者在 `taskAppend()` 选集合实现，后者在 `p2pTransport` 的发送连接上安装代理回调。方式 2 保留常规的设备收发工作，所以两端都还会运行 NCCL GPU 内核。 [集合入队条件](../../src/enqueue.cc#L2573-L2589) · [点对点代理回调](../../src/transport/p2p.cc#L1134-L1144) · [NVIDIA 零线程块说明](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#zero-cta-optimization)
+
+**从组提交的分支就能看出为什么。** `doLaunches()` 里的实际判断如下。方式 2 的普通收发计划走 `else`，由 `ncclLaunchKernel()` 启动 GPU 线程块。设备内核里的 `runSend()`、`runRecv()` 是收发代码的入口，负责相应方向的工作。
+
+```cpp
+if (plan->isCeColl) {
+  NCCLCHECKGOTO(ncclLaunchCeColl(comm, plan), result, failure);
+} else {
+  NCCLCHECKGOTO(ncclLaunchKernel(comm, plan), result, failure);
+}
+```
+
+[组提交原代码](../../src/group.cc#L299-L312) · [CUDA 驱动启动 API](../../src/enqueue.cc#L1644-L1658) · [设备收发入口](../../src/device/sendrecv.h#L15-L46)
+
+| 方式 2 里谁执行 | 它做的具体工作 |
+| --- | --- |
+| **发送侧 GPU 内核，占用发送卡的 SM** | `runSend()` 从本次工作的 `sendAddr` 取应用地址，按 `cursor` 分块。`waitPeer()` 等发送槽可用，线程执行 `reduceCopy()`，把应用数据写入本卡 `ceDevBuff`。写完发布长度和发送侧 `tail`，代理才能读这一槽。 |
+| **CPU 发送代理提交，GPU 复制引擎搬运** | `p2pSendProxyProgress()` 等发送侧进度，调用 `cudaMemcpyAsync()`，从发送卡 `ceDevBuff` 复制到接收卡的 `recvFifo`。复制事件完成后，由代理发布接收侧 `tail`。 |
+| **接收侧 GPU 内核，占用接收卡的 SM** | `runRecv()` 从本次工作的 `recvAddr` 取应用地址。`waitPeer()` 等接收侧 `tail`，线程再用 `reduceCopy()` 把接收协议槽读入应用 `recvbuff`，并更新 `head` 归还槽位。 |
+
+[设备等待与推进](../../src/device/prims_simple.h#L109-L180) · [设备线程执行复制](../../src/device/prims_simple.h#L228-L294) · [实际设备写指令](../../src/device/common_kernel.h#L154-L176) · [代理复制与完成事件](../../src/transport/p2p.cc#L762-L792)
+
+这也解释了为什么不能直接删掉方式 2 的两个内核：现有代理的源地址是 `ceDevBuff`，由发送内核填好后发布；目的地址是 `recvFifo`，应用指针 `recvAddr` 由接收内核使用。**代理完成时只把数据送到了对端协议槽，接收工作还要写入应用区。** 方式 1 能省掉这两段设备工作，是因为它用对称窗口计算对端应用地址，在 CUDA 流上提交直接复制以及前后同步。 [代理的源和目的地址](../../src/transport/p2p.cc#L773-L792) · [方式 1 的应用地址和同步](../../src/ce_coll.cc#L434-L470)
+
 <a id="p2p-ce-device-buffer-copy"></a>
 
 ### 3.4 单槽传输 · 两端内核怎样交给 CPU 代理
@@ -633,7 +661,7 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 - **方式 3，复制开关关闭。** `p2pSendConnect()` 将映射过来的 GPU 1 协议缓冲区地址留在 `send->conn.buffs[NCCL_PROTO_SIMPLE]`。所以 `reduceCopy()` 的目的地址属于 GPU 1，写入由 GPU 0 的工作线程发起。发送内核完成后发布的是对端接收进度。 [目标缓冲区和进度指针](../../src/transport/p2p.cc#L485-L518) · [写完后发布进度](../../src/device/prims_simple.h#L172-L180)
 - **方式 2，`NCCL_P2P_USE_CUDA_MEMCPY=1` 且满足发送条件。** `p2pSendConnect()` 先把 GPU 1 的地址交给代理保存为 `recvFifo`，再把同一个 `buffs[NCCL_PROTO_SIMPLE]` 改为本卡 `ceDevBuff`。发送内核只推进发送槽的 `ceRecvMem->tail`，随后 CPU 代理才发起跨卡复制，等事件完成后推进接收侧的 `recvMem.tail`。 [连接换址](../../src/transport/p2p.cc#L504-L512) · [保存代理目的地址](../../src/transport/p2p.cc#L687-L695) · [跨卡复制与完成通知](../../src/transport/p2p.cc#L773-L793)
 
-**两种方式的取舍。** 方式 2 把发起远端显存写入的工作交给复制引擎，代价是发送侧多一段本卡中转，还要经过代理和复制事件交接。发送、接收 GPU 内核在两种方式中都存在。上表统计的是软件路径的有效字节，实际显存总线流量、SM 占用和耗时还受缓存、并行和流水重叠影响。这两种方式的区别在于跨卡动作的执行者和发送端多的一段中转。
+**本表比较方式 2 和方式 3，两者都有 GPU 收发内核。** 方式 3 由发送内核执行跨卡写；方式 2 由发送内核先填本卡槽，再由复制引擎跨卡，接收侧仍由 GPU 内核把槽里的数据写入应用区。因此 **方式 2 仍占用两端的 SM，卸载的是中间的跨卡搬运**。这里的有效字节数来自软件路径，SM 占用率和耗时需实测。要对照方式 1 的零通信线程块入口，以及方式 2 两个内核各自做什么，见[组提交分支与内核职责](#p2p-ce-sm-scope)。
 
 本例限定为 Simple 写连接且使用协议缓冲区。若开启复制开关但这笔选择 `NCCL_PROTO_LL`，代理会跳过 CUDA 复制，GPU 内核继续按所用协议搬运。若选择直接访问已注册的用户缓冲区，实际地址以对应的直接访问分支为准。 [协议判断](../../src/transport/p2p.cc#L762-L772) · [直接访问分支](../../src/device/prims_simple.h#L141-L163)
 
