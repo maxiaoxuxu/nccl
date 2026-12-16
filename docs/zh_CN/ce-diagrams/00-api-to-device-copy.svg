@@ -17,7 +17,7 @@
 <text x="53" y="296" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">调用 →：左边执行右边函数。回调 →：左边通过任务的函数指针调用右边函数。</text>
 <text x="53" y="323" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">返回 ⇢：左侧函数结束，恢复右侧调用者。传参 ⇢：标明数据或参数从哪来、交给谁。</text>
 <text x="53" y="350" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">数据写入 →：GPU 把源设备内存的字节写到目标设备内存。</text>
-<text x="53" y="375" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">若整次调用拆成点对点任务，见图 7。方式 2 的 CUDA 复制由 p2pSendProxyProgress() 提交。</text>
+<text x="53" y="375" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">若拆成逐对端任务，机内 p2pTransport 和跨机 netTransport 的选择见图 7。</text>
 <rect x="36" y="406" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="54" y="431" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">1</text>
 <text x="88" y="431" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">公开入口与任务入队 · 入队结束后回到接口内部提交组</text>
