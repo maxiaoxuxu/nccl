@@ -1,0 +1,152 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1168" height="2040" viewBox="0 0 1168 2040" role="img" aria-labelledby="title desc">
+<title id="title">NCCL 2.28.9 的 AlltoAll 和 Scatter 复制引擎使用条件及调用流程</title>
+<desc id="desc">先在 taskAppend 判断整个集合是否使用零线程块复制引擎，然后在后续建连和点对点计划中判断每一笔发送。左栏展示集合复制如何经就绪同步、地址映射、复制提交和完成同步；右栏展示机内复制引擎、常规 GPU 收发内核以及单独的跨机网络分支。</desc>
+<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#52667d"/></marker></defs>
+<style>
+text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Zen Hei",sans-serif;fill:#202f43}
+.title{font-weight:700;font-size:34px}.subtitle{font-size:17px;fill:#455c74}.panel{font-size:23px;font-weight:700}
+.head,.blueHead,.tealHead,.goldHead{font-weight:700;font-size:19.5px}.blueHead{fill:#184d8e}.tealHead{fill:#135e50}.goldHead{fill:#755319}
+.body{font-size:16.5px}.small{font-size:15px;fill:#3f546b}.label{font-size:16px;font-weight:700;fill:#354c68}
+.code,.codeStrong{font-family:"DejaVu Sans Mono","Liberation Mono",Consolas,monospace;font-size:16px}.codeStrong{font-weight:700}
+.foot{font-size:16px;fill:#455c74}
+</style>
+<rect x="0" y="0" width="1168" height="2040" rx="0" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
+<text x="38" y="53" class="title" text-anchor="start">NCCL 2.28.9 ｜AlltoAll 与 Scatter 的复制路径</text>
+<text x="39" y="83" class="subtitle" text-anchor="start">从公开接口到 CUDA 复制、GPU 收发内核或网络发送。框内从上向下读，箭头表示调用或阶段交接。</text>
+<rect x="189" y="106" width="790" height="89" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="205" y="135" class="head" text-anchor="start">公开接口</text>
+<text x="205" y="164" class="body" text-anchor="start">ncclAlltoAll() 或 ncclScatter()</text>
+<path d="M584 195V216" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="189" y="217" width="790" height="83" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="205" y="246" class="head" text-anchor="start">公开接口调用入队检查，准备集合任务</text>
+<text x="205" y="275" class="body" text-anchor="start">ncclEnqueueCheck() → taskAppend()</text>
+<path d="M584 300V326" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="148" y="327" width="872" height="224" rx="13" fill="#eaf3ff" stroke="#94b3dd" stroke-width="1.6"/>
+<text x="164" y="356" class="blueHead" text-anchor="start">第一关 · taskAppend() 对整次集合通信检查，以下条件同时满足</text>
+<text x="164" y="385" class="body" text-anchor="start">① 非空、多 rank 已进入判断；驱动版本读取成功且 ≥ 12050</text>
+<text x="164" y="410" class="body" text-anchor="start">② ncclCeImplemented() 支持该操作：AllGather、AlltoAll、Gather、Scatter</text>
+<text x="164" y="435" class="body" text-anchor="start">③ comm-&gt;symmetricSupport 为真，且 comm-&gt;nNodes == 1</text>
+<text x="164" y="460" class="body" text-anchor="start">④ sendWin、recvWin 都存在，且均含 NCCL_WIN_COLL_SYMMETRIC</text>
+<text x="164" y="485" class="body" text-anchor="start">⑤ comm-&gt;config.CTAPolicy == NCCL_CTA_POLICY_ZERO</text>
+<text x="164" y="510" class="small" text-anchor="start">通信器拓扑判断在这里发生。形成本例两节点通信器时，③ 的节点数检查失败。</text>
+<path d="M584 551V573H304V603" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M584 573H864V603" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="290" y="567" width="80" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
+<text x="330" y="583" class="small" text-anchor="middle">全部通过</text>
+<rect x="786" y="567" width="110" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
+<text x="841" y="583" class="small" text-anchor="middle">任一条件为假</text>
+<rect x="32" y="603" width="544" height="1370" rx="17" fill="#f0f6fd" stroke="#c2d5eb" stroke-width="1.6"/>
+<rect x="592" y="603" width="544" height="1370" rx="17" fill="#f3f6f9" stroke="#cbd8e7" stroke-width="1.6"/>
+<text x="55" y="641" class="panel" text-anchor="start">方式 1 ｜集合通信的复制引擎</text>
+<text x="615" y="641" class="panel" text-anchor="start">第二关 ｜逐对端连接与单笔发送</text>
+<rect x="53" y="667" width="502" height="84" rx="13" fill="#eaf3ff" stroke="#94b3dd" stroke-width="1.6"/>
+<text x="69" y="696" class="blueHead" text-anchor="start">taskAppend() 调用 ceCollTaskAppend()</text>
+<text x="69" y="725" class="body" text-anchor="start">任务进入 collCeTaskQueue；组准备设置 plan-&gt;isCeColl。</text>
+<path d="M304 751V778" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="53" y="779" width="502" height="106" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="69" y="808" class="head" text-anchor="start">组提交按 plan-&gt;isCeColl 选择入口</text>
+<text x="69" y="837" class="codeStrong" text-anchor="start">doLaunches() → ncclLaunchCeColl()</text>
+<text x="69" y="862" class="body" text-anchor="start">按操作类型调用下面的集合复制函数。</text>
+<path d="M304 885V912" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="53" y="913" width="502" height="146" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="69" y="942" class="head" text-anchor="start">两种操作的调用者与数据分工</text>
+<text x="69" y="971" class="body" text-anchor="start">ncclCeAlltoAll()：每个 rank 都构造发送清单。</text>
+<text x="69" y="996" class="body" text-anchor="start">ncclCeScatter()：只有根 rank 生成复制项。</text>
+<text x="69" y="1021" class="small" text-anchor="start">非根 rank 的清单为空，仍参加前后同步。</text>
+<text x="69" y="1046" class="small" text-anchor="start">以下步骤由各自的集合复制函数按此顺序发起。</text>
+<path d="M304 1059V1086" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="53" y="1087" width="502" height="102" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="69" y="1116" class="head" text-anchor="start">1  分配清单，提交就绪同步</text>
+<text x="69" y="1145" class="code" text-anchor="start">ncclCeInitBatchOpsParams()</text>
+<text x="69" y="1170" class="body" text-anchor="start">ncclMemOpSync() · 本次参与 rank 就绪</text>
+<path d="M304 1189V1216" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="53" y="1217" width="502" height="120" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="69" y="1246" class="head" text-anchor="start">2  按对端计算源地址、目标地址和长度</text>
+<text x="69" y="1275" class="codeStrong" text-anchor="start">ncclDevrGetLsaRankPtr()</text>
+<text x="69" y="1300" class="body" text-anchor="start">复制到远端时，把接收窗口内偏移换成对端用户地址。</text>
+<text x="69" y="1325" class="body" text-anchor="start">每笔保存 srcs[i]、dsts[i]、sizes[i]。</text>
+<path d="M304 1337V1364" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="53" y="1365" width="502" height="106" rx="13" fill="#eaf3ff" stroke="#94b3dd" stroke-width="1.6"/>
+<text x="69" y="1394" class="blueHead" text-anchor="start">3  集合函数调用 ncclCeLaunchBatchOps()</text>
+<text x="69" y="1423" class="body" text-anchor="start">numOps == 0 时直接返回，集合函数继续第 4 步。</text>
+<text x="69" y="1448" class="body" text-anchor="start">有复制项时，按图捕获状态和 CUDA 版本选接口。</text>
+<path d="M53 1422H43V1762H53" fill="none" stroke="#52667d" stroke-width="1.8" stroke-linejoin="round" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+<path d="M304 1471V1496H167V1515" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M304 1496H428V1515" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="53" y="1516" width="229" height="153" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="69" y="1545" class="head" text-anchor="start">CUDA 图捕获中</text>
+<text x="69" y="1574" class="body" text-anchor="start">或编译时 CUDA 运行时</text>
+<text x="69" y="1599" class="body" text-anchor="start">与驱动任一低于 12.8</text>
+<text x="69" y="1624" class="codeStrong" text-anchor="start">cudaMemcpyAsync()</text>
+<text x="69" y="1649" class="body" text-anchor="start">逐笔提交</text>
+<rect x="304" y="1516" width="251" height="153" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="320" y="1545" class="head" text-anchor="start">没有 CUDA 图捕获</text>
+<text x="320" y="1574" class="body" text-anchor="start">且编译时 CUDA 运行时</text>
+<text x="320" y="1599" class="body" text-anchor="start">和驱动均至少为 12.8</text>
+<text x="320" y="1624" class="codeStrong" text-anchor="start">cudaMemcpyBatchAsync()</text>
+<text x="320" y="1649" class="body" text-anchor="start">批量提交</text>
+<path d="M167 1669V1690H304V1708" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M428 1669V1690H304" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round"/>
+<rect x="53" y="1709" width="502" height="113" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="69" y="1738" class="head" text-anchor="start">4  集合函数提交完成同步</text>
+<text x="69" y="1767" class="codeStrong" text-anchor="start">ncclMemOpSync()</text>
+<text x="69" y="1792" class="body" text-anchor="start">等待该集合的复制完成，接收方后续工作再读数据。</text>
+<text x="69" y="1817" class="small" text-anchor="start">空复制清单同样参加这一步。</text>
+<path d="M304 1822V1849" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="53" y="1850" width="502" height="92" rx="13" fill="#eaf3ff" stroke="#94b3dd" stroke-width="1.6"/>
+<text x="69" y="1879" class="blueHead" text-anchor="start">实际数据地址</text>
+<text x="69" y="1908" class="body" text-anchor="start">用户发送缓冲区 → 对端用户接收缓冲区。</text>
+<text x="69" y="1933" class="body" text-anchor="start">对应文档第 4～6 节。</text>
+<rect x="615" y="667" width="469" height="115" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="631" y="696" class="head" text-anchor="start">taskAppend() 调用 p2pTaskAppend()</text>
+<text x="631" y="725" class="body" text-anchor="start">AlltoAll：每个 rank 为所有对端登记收发。</text>
+<text x="631" y="750" class="body" text-anchor="start">Scatter：根 rank 登记发送，各 rank 登记接收。</text>
+<text x="631" y="775" class="body" text-anchor="start">每笔收发随后匹配自己的连接。</text>
+<path d="M849 782V807" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="615" y="808" width="469" height="111" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
+<text x="631" y="837" class="head" text-anchor="start">selectTransport() 按对端和方向选择</text>
+<text x="631" y="866" class="body" text-anchor="start">需建连时，经 ncclTransportP2pSetup() 进入。</text>
+<text x="631" y="891" class="body" text-anchor="start">此处只展开 GPU 点对点与网络连接。</text>
+<path d="M1084 863H1114V1819H1084" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<path d="M849 919V954" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="764" y="925" width="170" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
+<text x="849" y="941" class="small" text-anchor="middle">选中 GPU 点对点</text>
+<rect x="615" y="955" width="469" height="175" rx="13" fill="#ebf9f5" stroke="#7fbfae" stroke-width="1.6"/>
+<text x="631" y="984" class="tealHead" text-anchor="start">核对发送侧复制条件</text>
+<text x="631" y="1013" class="code" text-anchor="start">① NCCL_P2P_USE_CUDA_MEMCPY=1</text>
+<text x="631" y="1038" class="body" text-anchor="start">② intermediateRank == -1，连接成功且用写模式</text>
+<text x="631" y="1063" class="body" text-anchor="start">③ 本笔协议为 NCCL_PROTO_SIMPLE</text>
+<text x="631" y="1088" class="small" text-anchor="start">addP2pToPlan() 使用消息长度和协议缓冲区选协议。</text>
+<text x="631" y="1113" class="small" text-anchor="start">拓扑默认选读模式时，可用 NCCL_P2P_READ_ENABLE=0。</text>
+<path d="M849 1130V1172" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="809" y="1139" width="80" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
+<text x="849" y="1155" class="small" text-anchor="middle">全部通过</text>
+<path d="M615 1060H603V1488H632" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
+<rect x="633" y="1173" width="451" height="234" rx="13" fill="#ebf9f5" stroke="#7fbfae" stroke-width="1.6"/>
+<text x="649" y="1202" class="tealHead" text-anchor="start">方式 2 ｜点对点传输用复制引擎</text>
+<text x="649" y="1231" class="body" text-anchor="start">GPU 发送内核把数据写到本地 ceDevBuff。</text>
+<text x="649" y="1256" class="code" text-anchor="start">progressOps() → p2pSendProxyProgress()</text>
+<text x="649" y="1281" class="codeStrong" text-anchor="start">→ cudaMemcpyAsync()</text>
+<text x="649" y="1306" class="body" text-anchor="start">数据经 NVLink 写入对端协议槽 recvFifo。</text>
+<text x="649" y="1331" class="body" text-anchor="start">cudaEventQuery() 成功后更新接收侧 tail。</text>
+<text x="649" y="1356" class="body" text-anchor="start">接收 GPU 内核再把数据读入用户 recvbuff。</text>
+<rect x="649" y="1435" width="290" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
+<text x="794" y="1451" class="small" text-anchor="middle">连接成功，开关关闭或本笔为低延迟协议</text>
+<rect x="633" y="1464" width="451" height="194" rx="13" fill="#f1f4f9" stroke="#a6b6c9" stroke-width="1.6"/>
+<text x="649" y="1493" class="head" text-anchor="start">方式 3 ｜常规 GPU 点对点传输</text>
+<text x="649" y="1522" class="body" text-anchor="start">ncclLaunchKernel() → 设备收发内核</text>
+<text x="649" y="1547" class="code" text-anchor="start">runSend() → directSend()</text>
+<text x="649" y="1572" class="code" text-anchor="start">runRecv() → directRecv()</text>
+<text x="649" y="1597" class="body" text-anchor="start">由 GPU 内核的读写指令经 NVLink 搬运。</text>
+<text x="649" y="1622" class="body" text-anchor="start">点对点复制模式只处理 Simple 数据。</text>
+<rect x="736.5" y="1708" width="215" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
+<text x="844" y="1724" class="label" text-anchor="middle">选中网络连接 · 跨机发送</text>
+<rect x="633" y="1750" width="451" height="192" rx="13" fill="#fff7e7" stroke="#d8b874" stroke-width="1.6"/>
+<text x="649" y="1779" class="goldHead" text-anchor="start">网络分支 ｜跨机发送</text>
+<text x="649" y="1808" class="codeStrong" text-anchor="start">sendProxyProgress()</text>
+<text x="649" y="1833" class="code" text-anchor="start">→ ncclNet-&gt;isend()</text>
+<text x="649" y="1858" class="code" text-anchor="start">→ ncclIbIsend()</text>
+<text x="649" y="1883" class="body" text-anchor="start">选内置 InfiniBand / RoCE 后端时由网卡搬运。</text>
+<text x="649" y="1908" class="body" text-anchor="start">可与同一次调用里的方式 2 或方式 3 并存。</text>
+<text x="38" y="2007" class="foot" text-anchor="start">范围：非空、多 rank 调用。GPU 点对点建连失败走错误处理；本图展示成功建连后的数据路径。</text>
+</svg>
