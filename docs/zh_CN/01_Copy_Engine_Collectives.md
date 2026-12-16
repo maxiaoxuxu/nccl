@@ -725,6 +725,10 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 
 #### 2.32.7 · 两台机器的 `AlltoAll` 怎样分配机内与机间数据
 
+上一节的两机例子假设两台机器各有独立的 NVLink 域。**在分层 `AlltoAll` 中，发给同机 GPU 的数据由 GPU 复制引擎搬运；发给另一台机器 GPU 的数据由 CPU 远程内存访问代理提交给网络后端。选中适用的 InfiniBand 或 RoCE 后端时，跨机数据由网卡执行远程直接内存访问（RDMA）。** `ncclRmaProxyIssuePutSignal()` 调用后端的 `iputSignal()` 提交带信号的远程写。此处的零线程块表示该集合的数据搬运可以不启动 GPU 通信内核。 [代理提交远程写](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/rma/rma_proxy_progress.cc#L20-L34) · [内置远程内存访问插件](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/plugin/rma.cc#L225-L234)
+
+**跨主机 NVLink 是另一种拓扑。** 如果同一个通信器的所有 GPU 都属于一个可跨主机直接寻址的 NVLink 域，NCCL 可以把这些 rank 放进同一个可直接寻址团队。满足集合级复制条件时，`ncclLaunchCeColl()` 选择 `ncclCeAlltoAll()`，后者通过 `ncclDevrGetLsaRankPtr()` 取得对端窗口地址，并用 `ncclCeLaunchBatchOps()` 提交设备复制。此时跨主机 GPU 之间的有效载荷可由复制引擎经 NVLink 搬运。以 16 台机器 × 8 卡为例，若每台机器各有自己的 NVLink 域，机器之间靠 InfiniBand 或 RoCE，即使集群把这 128 张卡称为一个超节点，跨机数据仍走网络。 [可直接寻址团队计算](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/dev_runtime.cc#L179-L205) · [集合复制分派](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L2548-L2574) · [生成跨 rank 复制清单](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L735-L763)
+
 2.30 系列已加入分层零线程块集合实现。2.32.7 中，若本次调用的有效线程块策略含 `NCCL_CTA_POLICY_ZERO`，且 `ncclHierCeAvailable()` 通过，任务由 `ceCollTaskAppend()` 入队，执行时走 `ncclLaunchCeColl()` → `ncclHierCeAlltoAll()`。分层实现支持 `AlltoAll` 和 `AllGather`。选择依据包括 CUDA 驱动版本检查结果至少为 12.5、收发缓冲区均注册对称窗口且窗口无主机内存段、同机所有 rank 都能通过本地可直接寻址团队访问、机间远程内存访问代理可用。`AlltoAll` 还要求 `comm->rmaBaseStride == 1`，即能寻址所有 rank。 [入队条件](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/enqueue/enqueue.cc#L3485-L3509) · [驱动条件](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L175-L190) · [分层准入](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L888-L942) · [执行分派](https://github.com/NVIDIA/nccl/blob/v2.32.7-1/src/ce_coll.cc#L2542-L2564)
 
 | 以 rank 0 为发送方 | 2.32.7 分层 `AlltoAll` 的源码路径 |
