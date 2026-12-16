@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1560" viewBox="0 0 1200 1560" role="img" aria-labelledby="title desc">
 <title id="title">复制引擎准入判断：操作是否实现，本次能否进入</title>
-<desc id="desc">NCCL 2.28.9 · 对应文档第 3 节 · taskAppend() 第 2580 行对四种操作使用同一个条件</desc>
+<desc id="desc">NCCL 2.28.9 · 对应文档第 2.3 节 · taskAppend() 第 2580 行对四种操作使用同一个条件</desc>
 <defs><marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker><marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker></defs>
 <rect width="1200" height="1560" fill="#eff5fa"/>
 <g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
 <text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">复制引擎准入判断：操作是否实现，本次能否进入</text>
-<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档第 3 节 · taskAppend() 第 2580 行对四种操作使用同一个条件</text>
+<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档第 2.3 节 · taskAppend() 第 2580 行对四种操作使用同一个条件</text>
 <rect x="36" y="103" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="54" y="128" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">1</text>
 <text x="88" y="128" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">前置分支 · 哪些调用会走到准入判断</text>
@@ -51,7 +51,7 @@
 <text x="631" y="860" font-size="21" font-weight="700" fill="#a34243" text-anchor="start">进入 taskAppend() 的 else</text>
 <text x="631" y="889" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">AlltoAll、Gather、Scatter 展开为点对点收发任务。</text>
 <text x="631" y="916" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">其余集合操作走 collTaskAppend()。</text>
-<text x="631" y="943" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">第 3.3 节列出两种方式登记的任务。</text>
+<text x="631" y="943" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">第 1.2 节列出集合复制未通过时登记的任务。</text>
 <path d="M311 989V1021" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <text x="332" y="1012" font-size="16" font-weight="700" fill="#21705c" text-anchor="start">已选复制引擎路径</text>
 <rect x="36" y="1028" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
@@ -59,9 +59,9 @@
 <text x="88" y="1053" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">复制引擎任务入队以后 · 各操作生成的复制清单不同</text>
 <rect x="36" y="1074" width="1128" height="148" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
 <text x="53" y="1104" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">ncclLaunchCeColl() 按 args-&gt;func 分派</text>
-<text x="53" y="1133" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">图 2 跟踪 AlltoAll 的计划派发，第 3.1 节列出各操作的具体实现函数。</text>
+<text x="53" y="1133" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">图 2 跟踪 AlltoAll 的计划派发，第 2.3.1 节列出各操作的具体实现函数。</text>
 <text x="53" y="1160" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">四个函数生成不同的复制清单，共用 ncclCeLaunchBatchOps() 提交。</text>
-<text x="53" y="1187" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">各操作登记多少笔复制、原地复制的地址差异见第 6 节。</text>
+<text x="53" y="1187" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">复制笔数及原地复制的地址差异见第 2.7 节。</text>
 <rect x="36" y="1240" width="1128" height="148" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="53" y="1270" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">后续有两处独立选择</text>
 <text x="53" y="1299" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">nvlsSupport 在 ncclMemOpSync() 中决定单播或多播同步通知，见图 4。</text>

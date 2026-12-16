@@ -9,6 +9,7 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 .body{font-size:16.5px}.small{font-size:15px;fill:#3f546b}.label{font-size:16px;font-weight:700;fill:#354c68}
 .code,.codeStrong{font-family:"DejaVu Sans Mono","Liberation Mono",Consolas,monospace;font-size:16px}.codeStrong{font-weight:700}
 .foot{font-size:16px;fill:#455c74}
+.ceFlag{font-family:"DejaVu Sans Mono",Consolas,monospace;font-weight:700;font-size:16px;fill:#12463d}.ceCall{font-weight:700;font-size:17px;fill:#0b493b}
 </style>
 <rect x="0" y="0" width="1168" height="2040" rx="0" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
 <text x="38" y="53" class="title" text-anchor="start">NCCL 2.28.9 ｜AlltoAll 与 Scatter 怎样选路径</text>
@@ -96,7 +97,7 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 <rect x="53" y="1850" width="502" height="92" rx="13" fill="#eaf3ff" stroke="#94b3dd" stroke-width="1.6"/>
 <text x="69" y="1879" class="blueHead" text-anchor="start">实际数据地址</text>
 <text x="69" y="1908" class="body" text-anchor="start">用户发送缓冲区 → 对端用户接收缓冲区。</text>
-<text x="69" y="1933" class="body" text-anchor="start">对应文档第 4～6 节。</text>
+<text x="69" y="1933" class="body" text-anchor="start">对应文档第 2 节。</text>
 <rect x="615" y="667" width="469" height="115" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
 <text x="631" y="696" class="head" text-anchor="start">taskAppend() 调用 p2pTaskAppend()</text>
 <text x="631" y="725" class="body" text-anchor="start">AlltoAll：每个 rank 为所有对端登记收发。</text>
@@ -113,7 +114,8 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 <text x="849" y="941" class="small" text-anchor="middle">选中 p2pTransport</text>
 <rect x="615" y="955" width="469" height="175" rx="13" fill="#ebf9f5" stroke="#7fbfae" stroke-width="1.6"/>
 <text x="631" y="984" class="tealHead" text-anchor="start">GPU 点对点连接 ｜核对本笔发送</text>
-<text x="631" y="1013" class="code" text-anchor="start">① NCCL_P2P_USE_CUDA_MEMCPY=1</text>
+<rect x="626" y="994" width="417" height="28" rx="5" fill="#b8e9d7" stroke="#67a996" stroke-width="1"/>
+<text x="631" y="1013" class="ceFlag" text-anchor="start">① NCCL_P2P_USE_CUDA_MEMCPY=1</text>
 <text x="631" y="1038" class="body" text-anchor="start">② intermediateRank == -1，连接成功且用写模式</text>
 <text x="631" y="1063" class="body" text-anchor="start">③ 本笔协议为 NCCL_PROTO_SIMPLE</text>
 <text x="631" y="1088" class="small" text-anchor="start">addP2pToPlan() 使用消息长度和协议缓冲区选协议。</text>
@@ -126,7 +128,8 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 <text x="649" y="1202" class="tealHead" text-anchor="start">方式 2 ｜GPU 点对点，复制引擎跨卡搬</text>
 <text x="649" y="1231" class="body" text-anchor="start">GPU 发送内核把数据写到本地 ceDevBuff。</text>
 <text x="649" y="1256" class="code" text-anchor="start">progressOps() → p2pSendProxyProgress()</text>
-<text x="649" y="1281" class="codeStrong" text-anchor="start">→ cudaMemcpyAsync()</text>
+<rect x="643" y="1262" width="425" height="29" rx="5" fill="#b8e9d7" stroke="#67a996" stroke-width="1"/>
+<text x="653" y="1282" class="ceCall" text-anchor="start">CPU 发送代理调用 cudaMemcpyAsync()</text>
 <text x="649" y="1306" class="body" text-anchor="start">数据经 NVLink 写入对端协议槽 recvFifo。</text>
 <text x="649" y="1331" class="body" text-anchor="start">cudaEventQuery() 成功后更新接收侧 tail。</text>
 <text x="649" y="1356" class="body" text-anchor="start">接收 GPU 内核再把数据读入用户 recvbuff。</text>

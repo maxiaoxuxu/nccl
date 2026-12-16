@@ -1,11 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1590" viewBox="0 0 1200 1590" role="img" aria-labelledby="title desc">
 <title id="title">NCCL 怎样选 CUDA 复制接口并提交同一笔 8 字节</title>
-<desc id="desc">NCCL 2.28.9 · 对应文档 5.3 节 · 接图 3 的复制清单，再看图 4 的 stream 顺序</desc>
+<desc id="desc">NCCL 2.28.9 · 对应文档 2.6.3 节 · 接图 3 的复制清单，再看图 4 的 stream 顺序</desc>
 <defs><marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker><marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker></defs>
 <rect width="1200" height="1590" fill="#eff5fa"/>
 <g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
 <text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">NCCL 怎样选 CUDA 复制接口并提交同一笔 8 字节</text>
-<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 5.3 节 · 接图 3 的复制清单，再看图 4 的 stream 顺序</text>
+<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 2.6.3 节 · 接图 3 的复制清单，再看图 4 的 stream 顺序</text>
 <rect x="36" y="110" width="1128" height="127" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
 <text x="53" y="140" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">ncclCeAlltoAll() → ncclCeLaunchBatchOps(comm, &amp;batchOpsParams, stream)</text>
 <text x="53" y="169" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">输入是图 3 的 4 项。下标 2 为 srcs[2]=srcPtr，dsts[2]=peerRecvBuff，sizes[2]=8 B。</text>

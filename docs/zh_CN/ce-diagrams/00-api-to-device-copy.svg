@@ -188,6 +188,6 @@
 <text x="53" y="2610" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">rank 3 的完成等待通过后，后续工作读取完整接收结果</text>
 <text x="53" y="2639" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 3 的槽 [1] 是 rank 1 写入的，其他槽由其他来源 rank 写入。</text>
 <text x="53" y="2666" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">数据已经写入与调用返回是两个事件。接收端通过完成同步之后才消费完整结果。</text>
-<text x="36" y="2768" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">调用和参数来自 v2.28.9-1 源码，设备执行顺序按 CUDA stream 语义绘制。接口选择见第 5.3 节。</text>
+<text x="36" y="2768" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">调用和参数来自 v2.28.9-1 源码，设备执行顺序按 CUDA stream 语义绘制。接口选择见第 2.6.3 节。</text>
 </g>
 </svg>

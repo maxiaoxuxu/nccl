@@ -14,10 +14,13 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;f
 .data{fill:none;stroke:#146953;stroke-width:3}
 .ctrl{fill:none;stroke:#49647e;stroke-width:2.3;stroke-dasharray:6 4;stroke-linejoin:round}
 .green{fill:#145844;font-size:17px;font-weight:700}
+.ceMark{font-weight:700;font-size:16px;fill:#144d40}
 </style>
 <rect x="0" y="0" width="1160" height="1102" rx="0" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.4"/>
 <text x="33" y="48" class="title">方式 2 ｜一个槽的数据如何经过两张 GPU</text>
-<text x="34" y="79" class="subtitle">以 rank 0 → rank 1 为例。两端 CUDA 内核可同时在运行，图中从上往下表示这一槽的依赖顺序。</text>
+<text x="34" y="79" class="subtitle">rank 0 → rank 1 的单槽依赖。两端 GPU 内核可同时运行。</text>
+<rect x="605" y="58" width="492" height="29" rx="6" fill="#b8e9d7" stroke="#67a996" stroke-width="1"/>
+<text x="617" y="79" class="ceMark">方式 2 开关：NCCL_P2P_USE_CUDA_MEMCPY=1</text>
 <rect x="32" y="110" width="342" height="903" rx="12" fill="#eff6ff" stroke="#bdcde0" stroke-width="1.4"/>
 <text x="203" y="143" class="lane" text-anchor="middle">GPU 0 · 发送内核</text>
 <rect x="409" y="110" width="342" height="903" rx="12" fill="#fffaf0" stroke="#bdcde0" stroke-width="1.4"/>
@@ -43,7 +46,8 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;f
 <text x="439" y="404" class="head">② CPU 代理提交设备复制</text>
 <text x="439" y="430" class="code">p2pSendProxyProgress()</text>
 <text x="439" y="451" class="body">看见发送侧 ceRecvMem.tail 已推进。</text>
-<text x="439" y="472" class="code">cudaMemcpyAsync()</text>
+<rect x="434" y="452" width="291" height="28" rx="5" fill="#b8e9d7" stroke="#67a996" stroke-width="1"/>
+<text x="443" y="472" class="ceMark">CPU 代理调用 cudaMemcpyAsync()</text>
 <text x="439" y="493" class="body">再在同一流记录 cudaEventRecord()。</text>
 <path d="M580 525V563" class="ctrl" marker-end="url(#aCtrl)"/>
 <rect x="47" y="564" width="1066" height="92" rx="12" fill="#e6f6ee" stroke="#89bca8" stroke-width="1.4"/>

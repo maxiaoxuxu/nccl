@@ -10,7 +10,7 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;f
 </style>
 <rect x="0" y="0" width="1160" height="906" rx="0" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.4"/>
 <text x="34" y="47" class="title">方式 2 ｜GPU 收发内核从哪里来，怎样启动</text>
-<text x="35" y="75" class="sub">主机提交的内核负责两个本卡协议槽的填取。CPU 代理提交跨卡复制，见图 8。</text>
+<text x="35" y="75" class="sub">以下启动的是 GPU 收发内核。CPU 代理另行调用 cudaMemcpyAsync() 搬运跨卡数据，见图 8。</text>
 <rect x="35" y="107" width="531" height="116" rx="12" fill="#ffffff" stroke="#b2c5dc" stroke-width="1.4"/>
 <text x="52" y="134" class="head">构建 NCCL · 内核随库编入</text>
 <text x="52" y="160" class="body">generate.py 生成 sendrecv.cu 和 host_table.cc</text>
