@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1168" height="2040" viewBox="0 0 1168 2040" role="img" aria-labelledby="title desc">
-<title id="title">NCCL 2.28.9 的 AlltoAll 和 Scatter 复制引擎使用条件及调用流程</title>
-<desc id="desc">先在 taskAppend 判断整个集合是否使用零线程块复制引擎，然后在后续建连和点对点计划中判断每一笔发送。左栏展示集合复制如何经就绪同步、地址映射、复制提交和完成同步；右栏展示机内复制引擎、常规 GPU 收发内核以及单独的跨机网络分支。</desc>
+<title id="title">NCCL 2.28.9 的 AlltoAll 和 Scatter：集合复制与逐对端连接选择</title>
+<desc id="desc">第一关按整个通信器判断集合复制。拆成点对点任务后，第二关按对端选择连接。p2pTransport 下面再分复制引擎和 GPU 内核两种跨卡搬运；netTransport 按网络后端提交，本例由网卡执行 RDMA。</desc>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#52667d"/></marker></defs>
 <style>
 text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Zen Hei",sans-serif;fill:#202f43}
@@ -11,8 +11,8 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 .foot{font-size:16px;fill:#455c74}
 </style>
 <rect x="0" y="0" width="1168" height="2040" rx="0" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
-<text x="38" y="53" class="title" text-anchor="start">NCCL 2.28.9 ｜AlltoAll 与 Scatter 的复制路径</text>
-<text x="39" y="83" class="subtitle" text-anchor="start">从公开接口到 CUDA 复制、GPU 收发内核或网络发送。框内从上向下读，箭头表示调用或阶段交接。</text>
+<text x="38" y="53" class="title" text-anchor="start">NCCL 2.28.9 ｜AlltoAll 与 Scatter 怎样选路径</text>
+<text x="39" y="83" class="subtitle" text-anchor="start">先选整次集合实现，再看逐对端的连接。GPU 点对点连接下，最后判断谁跨卡搬运。</text>
 <rect x="189" y="106" width="790" height="89" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
 <text x="205" y="135" class="head" text-anchor="start">公开接口</text>
 <text x="205" y="164" class="body" text-anchor="start">ncclAlltoAll() 或 ncclScatter()</text>
@@ -28,7 +28,7 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 <text x="164" y="435" class="body" text-anchor="start">③ comm-&gt;symmetricSupport 为真，且 comm-&gt;nNodes == 1</text>
 <text x="164" y="460" class="body" text-anchor="start">④ sendWin、recvWin 都存在，且均含 NCCL_WIN_COLL_SYMMETRIC</text>
 <text x="164" y="485" class="body" text-anchor="start">⑤ comm-&gt;config.CTAPolicy == NCCL_CTA_POLICY_ZERO</text>
-<text x="164" y="510" class="small" text-anchor="start">通信器拓扑判断在这里发生。形成本例两节点通信器时，③ 的节点数检查失败。</text>
+<text x="164" y="510" class="small" text-anchor="start">本例两台机器各有独立 NVLink 域，机间用 InfiniBand 或 RoCE，③ 的节点数检查失败。</text>
 <path d="M584 551V573H304V603" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
 <path d="M584 573H864V603" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
 <rect x="290" y="567" width="80" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
@@ -37,8 +37,8 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 <text x="841" y="583" class="small" text-anchor="middle">任一条件为假</text>
 <rect x="32" y="603" width="544" height="1370" rx="17" fill="#f0f6fd" stroke="#c2d5eb" stroke-width="1.6"/>
 <rect x="592" y="603" width="544" height="1370" rx="17" fill="#f3f6f9" stroke="#cbd8e7" stroke-width="1.6"/>
-<text x="55" y="641" class="panel" text-anchor="start">方式 1 ｜集合通信的复制引擎</text>
-<text x="615" y="641" class="panel" text-anchor="start">第二关 ｜逐对端连接与单笔发送</text>
+<text x="55" y="641" class="panel" text-anchor="start">方式 1 ｜零线程块集合复制</text>
+<text x="615" y="641" class="panel" text-anchor="start">第二关 ｜按对端与方向选连接</text>
 <rect x="53" y="667" width="502" height="84" rx="13" fill="#eaf3ff" stroke="#94b3dd" stroke-width="1.6"/>
 <text x="69" y="696" class="blueHead" text-anchor="start">taskAppend() 调用 ceCollTaskAppend()</text>
 <text x="69" y="725" class="body" text-anchor="start">任务进入 collCeTaskQueue；组准备设置 plan-&gt;isCeColl。</text>
@@ -101,18 +101,18 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 <text x="631" y="696" class="head" text-anchor="start">taskAppend() 调用 p2pTaskAppend()</text>
 <text x="631" y="725" class="body" text-anchor="start">AlltoAll：每个 rank 为所有对端登记收发。</text>
 <text x="631" y="750" class="body" text-anchor="start">Scatter：根 rank 登记发送，各 rank 登记接收。</text>
-<text x="631" y="775" class="body" text-anchor="start">每笔收发随后匹配自己的连接。</text>
+<text x="631" y="775" class="body" text-anchor="start">记为 ncclTaskP2p，后续再选传输连接。</text>
 <path d="M849 782V807" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
 <rect x="615" y="808" width="469" height="111" rx="13" fill="#ffffff" stroke="#ccd7e4" stroke-width="1.6"/>
 <text x="631" y="837" class="head" text-anchor="start">selectTransport() 按对端和方向选择</text>
 <text x="631" y="866" class="body" text-anchor="start">需建连时，经 ncclTransportP2pSetup() 进入。</text>
-<text x="631" y="891" class="body" text-anchor="start">此处只展开 GPU 点对点与网络连接。</text>
+<text x="631" y="891" class="body" text-anchor="start">选择结果写入 connector-&gt;transportComm。</text>
 <path d="M1084 863H1114V1819H1084" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
 <path d="M849 919V954" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
 <rect x="764" y="925" width="170" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
-<text x="849" y="941" class="small" text-anchor="middle">选中 GPU 点对点</text>
+<text x="849" y="941" class="small" text-anchor="middle">选中 p2pTransport</text>
 <rect x="615" y="955" width="469" height="175" rx="13" fill="#ebf9f5" stroke="#7fbfae" stroke-width="1.6"/>
-<text x="631" y="984" class="tealHead" text-anchor="start">核对发送侧复制条件</text>
+<text x="631" y="984" class="tealHead" text-anchor="start">GPU 点对点连接 ｜核对本笔发送</text>
 <text x="631" y="1013" class="code" text-anchor="start">① NCCL_P2P_USE_CUDA_MEMCPY=1</text>
 <text x="631" y="1038" class="body" text-anchor="start">② intermediateRank == -1，连接成功且用写模式</text>
 <text x="631" y="1063" class="body" text-anchor="start">③ 本笔协议为 NCCL_PROTO_SIMPLE</text>
@@ -123,7 +123,7 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 <text x="849" y="1155" class="small" text-anchor="middle">全部通过</text>
 <path d="M615 1060H603V1488H632" fill="none" stroke="#52667d" stroke-width="2.6" stroke-linejoin="round" marker-end="url(#arrow)"/>
 <rect x="633" y="1173" width="451" height="234" rx="13" fill="#ebf9f5" stroke="#7fbfae" stroke-width="1.6"/>
-<text x="649" y="1202" class="tealHead" text-anchor="start">方式 2 ｜点对点传输用复制引擎</text>
+<text x="649" y="1202" class="tealHead" text-anchor="start">方式 2 ｜GPU 点对点，复制引擎跨卡搬</text>
 <text x="649" y="1231" class="body" text-anchor="start">GPU 发送内核把数据写到本地 ceDevBuff。</text>
 <text x="649" y="1256" class="code" text-anchor="start">progressOps() → p2pSendProxyProgress()</text>
 <text x="649" y="1281" class="codeStrong" text-anchor="start">→ cudaMemcpyAsync()</text>
@@ -133,20 +133,20 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 <rect x="649" y="1435" width="290" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
 <text x="794" y="1451" class="small" text-anchor="middle">连接成功，开关关闭或本笔为低延迟协议</text>
 <rect x="633" y="1464" width="451" height="194" rx="13" fill="#f1f4f9" stroke="#a6b6c9" stroke-width="1.6"/>
-<text x="649" y="1493" class="head" text-anchor="start">方式 3 ｜常规 GPU 点对点传输</text>
+<text x="649" y="1493" class="head" text-anchor="start">方式 3 ｜GPU 点对点，GPU 内核跨卡搬</text>
 <text x="649" y="1522" class="body" text-anchor="start">ncclLaunchKernel() → 设备收发内核</text>
 <text x="649" y="1547" class="code" text-anchor="start">runSend() → directSend()</text>
 <text x="649" y="1572" class="code" text-anchor="start">runRecv() → directRecv()</text>
 <text x="649" y="1597" class="body" text-anchor="start">由 GPU 内核的读写指令经 NVLink 搬运。</text>
-<text x="649" y="1622" class="body" text-anchor="start">点对点复制模式只处理 Simple 数据。</text>
+<text x="649" y="1622" class="body" text-anchor="start">本例与方式 2 同走机内 NVLink。</text>
 <rect x="736.5" y="1708" width="215" height="23" rx="5" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.6"/>
-<text x="844" y="1724" class="label" text-anchor="middle">选中网络连接 · 跨机发送</text>
+<text x="844" y="1724" class="label" text-anchor="middle">选中 netTransport</text>
 <rect x="633" y="1750" width="451" height="192" rx="13" fill="#fff7e7" stroke="#d8b874" stroke-width="1.6"/>
-<text x="649" y="1779" class="goldHead" text-anchor="start">网络分支 ｜跨机发送</text>
+<text x="649" y="1779" class="goldHead" text-anchor="start">网络分支 ｜本例由网卡执行 RDMA</text>
 <text x="649" y="1808" class="codeStrong" text-anchor="start">sendProxyProgress()</text>
 <text x="649" y="1833" class="code" text-anchor="start">→ ncclNet-&gt;isend()</text>
-<text x="649" y="1858" class="code" text-anchor="start">→ ncclIbIsend()</text>
-<text x="649" y="1883" class="body" text-anchor="start">选内置 InfiniBand / RoCE 后端时由网卡搬运。</text>
+<text x="649" y="1858" class="code" text-anchor="start">→ ncclIbIsend() → ncclIbMultiSend()</text>
+<text x="649" y="1883" class="body" text-anchor="start">选内置 InfiniBand / RoCE 时，提交 RDMA 写。</text>
 <text x="649" y="1908" class="body" text-anchor="start">可与同一次调用里的方式 2 或方式 3 并存。</text>
-<text x="38" y="2007" class="foot" text-anchor="start">范围：非空、多 rank 调用。GPU 点对点建连失败走错误处理；本图展示成功建连后的数据路径。</text>
+<text x="38" y="2007" class="foot" text-anchor="start">示例：机内为 NVLink，机间靠 InfiniBand 或 RoCE。图中展开成功建成的 GPU 点对点和网络连接。</text>
 </svg>
