@@ -704,10 +704,13 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 | 正在阅读的源码 | 区别 |
 | --- | --- |
 | NCCL 2.12.12 | 以多 rank 的环形 `AllReduce` 为例，GPU 内核中的 `recvReduceSend()`、`directRecvReduceCopySend()` 等原语读数据、做归约、写数据。该版的 `p2pTransport` 发送表也没有复制代理回调。旧代码在单 rank 的特殊分支同样可能调用 `cudaMemcpyAsync()`，所以判断路径时要看调用者和数据地址。 |
-| NCCL 2.27.7 | `src/transport/p2p.cc` 已经有默认关闭的 `NCCL_P2P_USE_CUDA_MEMCPY`，启用后安装 `p2pSendProxyProgress()`。它是连接级实现。 |
+| NCCL 2.23.4（`v2.23.4-1`） | 已有方式 2。默认关闭的 `NCCL_P2P_USE_CUDA_MEMCPY` 启用后，`p2pSendConnect()` 把发送内核的目的地址换成 `ceDevBuff`。CPU 代理只在 Simple 协议下从 `ceDevBuff` 向 `recvFifo` 提交设备到设备复制，等事件完成后推进接收侧 `tail`。 |
+| NCCL 2.27.7（`v2.27.7-1`） | 保留这套连接级复制。与 2.23.4、2.28.9 对照，`p2pSendConnect()`、`initCeOperation()` 和 `p2pSendProxyProgress()` 的函数体逐行一致。 |
 | NCCL 2.28.9 | 同时保留连接级实现，并提供 2.28 系列引入的零线程块集合通信实现。后者用对称窗口取得远端用户缓冲区地址，并走 `src/ce_coll.cc`。 |
 
-[2.12.12 环形归约原语](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/collectives/device/all_reduce.h#L290-L325) · [2.12.12 点对点传输表](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/transport/p2p.cc#L1017-L1022) · [2.12.12 单 rank 分支](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/enqueue.cc#L1914-L1921) · [2.27.7 传输开关](https://github.com/NVIDIA/nccl/blob/v2.27.7-1/src/transport/p2p.cc#L114-L117) · [2.27.7 安装代理](https://github.com/NVIDIA/nccl/blob/v2.27.7-1/src/transport/p2p.cc#L1209-L1220) · [2.28.9 官方零线程块条件](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#zero-cta-optimization)
+[2.12.12 环形归约原语](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/collectives/device/all_reduce.h#L290-L325) · [2.12.12 点对点传输表](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/transport/p2p.cc#L1017-L1022) · [2.12.12 单 rank 分支](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/enqueue.cc#L1914-L1921) · [2.23.4 发送连接配置](https://github.com/NVIDIA/nccl/blob/v2.23.4-1/src/transport/p2p.cc#L488-L524) · [2.23.4 代理进度](https://github.com/NVIDIA/nccl/blob/v2.23.4-1/src/transport/p2p.cc#L753-L808) · [2.27.7 传输开关](https://github.com/NVIDIA/nccl/blob/v2.27.7-1/src/transport/p2p.cc#L114-L117) · [2.27.7 安装代理](https://github.com/NVIDIA/nccl/blob/v2.27.7-1/src/transport/p2p.cc#L1209-L1220) · [2.28.9 官方零线程块条件](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#zero-cta-optimization)
+
+比较范围是点对点复制的核心流程。2.23.4 到 2.28.9 的周边实现有变化，例如拓扑检查参数，以及接收端导入共享内存时传给 `ncclShmImportShareableBuffer()` 的参数。2.28 新增的方式 1 是整次集合的零线程块复制，与 2.23.4 已有的逐连接复制分别从不同的代码入口提交。 [2.23.4 接收端映射](https://github.com/NVIDIA/nccl/blob/v2.23.4-1/src/transport/p2p.cc#L528-L550) · [2.28.9 接收端映射](../../src/transport/p2p.cc#L525-L547)
 
 ### 6.2 源码核查结果
 
