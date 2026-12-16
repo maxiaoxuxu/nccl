@@ -36,7 +36,7 @@
 
 #### 方式 2 · GPU 内核管两端，复制引擎搬中间一段
 
-集合通信已拆成点对点任务。初始化设置 `NCCL_P2P_USE_CUDA_MEMCPY=1` 时，`initCeOperation()` 把 `p2pSendProxyProgress()` 注册到 `p2pTransport.send.proxyProgress`。本笔发送还得选中支持复制的 GPU 点对点写连接，并用 `NCCL_PROTO_SIMPLE`。实际执行时，发送内核把数据写进本卡 `ceDevBuff` 并发布长度与进度，CPU 代理在自己的 CUDA stream 上调用 `cudaMemcpyAsync()` 写到对端 `recvFifo`。复制事件完成后，代理推进接收侧 `tail`，接收内核才把数据读入用户 `recvbuff`。**第 3.5 节细化了这段交接。** [回调注册](../../src/transport/p2p.cc#L1134-L1144) · [发送连接更换缓冲区](../../src/transport/p2p.cc#L485-L520) · [代理调用](../../src/proxy.cc#L754-L762) · [复制与事件](../../src/transport/p2p.cc#L750-L798)
+集合通信已拆成点对点任务。初始化设置 `NCCL_P2P_USE_CUDA_MEMCPY=1` 时，`initCeOperation()` 把 `p2pSendProxyProgress()` 注册到 `p2pTransport.send.proxyProgress`。本笔发送还得选中支持复制的 GPU 点对点写连接，并用 `NCCL_PROTO_SIMPLE`。实际执行时，发送内核把数据写进本卡 `ceDevBuff` 并发布长度与进度，CPU 代理在自己的 CUDA stream 上调用 `cudaMemcpyAsync()` 写到对端 `recvFifo`。复制事件完成后，代理推进接收侧 `tail`，接收内核才把数据读入用户 `recvbuff`。**第 3.5 节从设备工作追到实际读写指令。** [两个 GPU 内核如何搬运](#p2p-ce-device-buffer-copy) [回调注册](../../src/transport/p2p.cc#L1134-L1144) · [发送连接更换缓冲区](../../src/transport/p2p.cc#L485-L520) · [代理调用](../../src/proxy.cc#L754-L762) · [复制与事件](../../src/transport/p2p.cc#L750-L798)
 
 #### 方式 3 · GPU 内核自己跨卡读写
 
@@ -133,7 +133,7 @@ comm->symmetricSupport = comm->isAllCudaP2p
 | 图 7 中的路径 | 对应章节 |
 | --- | --- |
 | **方式 1 · 集合通信的复制引擎** | 第 3.1～3.2 节看支持范围和准入条件；第 3.4 节看错误与复制接口分支；第 4 节看窗口注册和派发；第 5 节追到 CUDA 复制及完成同步；第 6 节对照四种集合操作。 |
-| **方式 2 · 点对点传输的复制引擎** | 第 3.3 节从常规收发任务接入；第 3.5 节详解机内 `cudaMemcpyAsync()` 及收发内核如何交接；第 3.6 节将同一逻辑应用到 `Scatter`。 |
+| **方式 2 · 点对点传输的复制引擎** | 第 3.3 节从常规收发任务接入；第 3.5 节用图 8 详解两端内核如何用 `reduceCopy()` 搬运，以及中间的机内 `cudaMemcpyAsync()` 如何交接；第 3.6 节将同一逻辑应用到 `Scatter`。 |
 | **方式 3 · 常规 GPU 点对点传输** | 第 3.3 节看收发任务来源；第 3.5 节对照点对点复制未启用或选低延迟协议时怎样搬；第 3.6 节看默认配置下的 `Scatter`。 |
 | **跨机网络分支** | 第 3.5～3.6 节看跨机发送如何与本机的方式 2 或方式 3 并存。 |
 
@@ -264,36 +264,64 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
 
 建连时，`ncclP2PPreconnectFunc()` 调用 `ncclTransportP2pSetup()`，后者调用 `selectTransport()`。已有连接可复用。调度时，`scheduleP2pTasksToPlan()` 调用 `addP2pToPlan()`，根据各连接构造设备收发工作与代理操作。运行时，`progressOps()` 通过 `op->progress(proxyState, op)` 调用已选传输的回调。网络分支从 `src/transport/net.cc` 的 `sendProxyProgress()` 进入网络后端。复制引擎收到的是已经解析好的设备地址，传输选择在它收到地址之前已完成。 [公开入口](../../src/collectives.cc#L94-L104) · [入队调用](../../src/enqueue.cc#L2620-L2650) · [预建连](../../src/group.cc#L135-L141) · [调度到计划](../../src/enqueue.cc#L1039-L1099) · [添加代理操作](../../src/enqueue.cc#L1011-L1019) · [代理回调](../../src/proxy.cc#L754-L762) · [网络调用](../../src/transport/net.cc#L1313-L1323) · [InfiniBand/RoCE 后端](../../src/transport/net_ib.cc#L2664-L2676)
 
+<a id="p2p-ce-device-buffer-copy"></a>
+
 #### 放大 rank 0 → rank 1 的一个 Simple 缓冲槽
 
-连接建立时，`p2pSendProxySetup()` 在 rank 0 的 GPU 上分配 `ceDevBuff`。接收端的 Simple 协议缓冲区在 rank 1 的 GPU 上。发送端 `p2pSendConnect()` 先把 rank 1 的缓冲区映射到发送侧可访问的地址，经 `ncclProxyMsgConnect` 交给 `p2pSendProxyConnect()` 保存到 `recvFifo`，再把发送连接的 `buffs[NCCL_PROTO_SIMPLE]` 换成 rank 0 本地的 `ceDevBuff`。因此发送内核和发送代理拿到的是两种用途不同的指针。 [本地缓冲分配](../../src/transport/p2p.cc#L626-L643) · [发送侧交换指针](../../src/transport/p2p.cc#L485-L520) · [代理记录目标地址并建流](../../src/transport/p2p.cc#L687-L697)
+**这里仍然调用常规的 GPU 收发内核。** `NCCL_P2P_USE_CUDA_MEMCPY=1` 改的是点对点连接的缓冲区和发送代理回调。两个 GPU 内核负责本卡显存读写，复制引擎负责两张 GPU 的中转槽之间的搬运。方式 1 的集合计划才走 `ncclLaunchCeColl()`，在注册好的用户缓冲区之间直接复制。下文只追已建成 GPU 点对点写连接、选中 `NCCL_PROTO_SIMPLE`、使用协议槽的 rank 0 → rank 1 发送。
 
-```mermaid
-sequenceDiagram
-    participant S as rank 0 GPU 发送内核
-    participant P as CPU 发送代理线程
-    participant C as CUDA 复制流
-    participant R as rank 1 GPU 接收内核
-    S->>S: runSend → directSend · 应用发送段写入 ceDevBuff
-    S-->>P: 发布 connFifo 槽长度与 ceRecvMem.tail
-    P->>C: p2pSendProxyProgress 调用 cudaMemcpyAsync
-    P->>C: 在同一流调用 cudaEventRecord
-    C->>R: ceDevBuff 的数据经 NVLink 写入 rank 1 的接收协议槽
-    P->>C: cudaEventQuery 检查该槽
-    P-->>R: 事件完成后更新 shm→recvMem.tail
-    R->>R: runRecv → directRecv · 协议槽读到应用接收段
-```
+<a id="figure-p2p-ce-device-buffer-copy"></a>
 
-图中虚线表示进度通知。发送内核把字节数写入 `connFifo[buffSlot].size`，随后发布 `ceRecvMem->tail`。代理线程轮询该进度，确认本槽就绪后才提交复制。接收内核等的是另一份进度 `shm->recvMem.tail`，它在 `cudaEventQuery()` 返回成功后才更新。两个 `tail` 分别表示「发送槽已写好」和「接收槽已写好」。 [设备读写入口](../../src/device/sendrecv.h#L15-L46) · [发送长度与进度](../../src/device/prims_simple.h#L112-L125) · [设备发布进度](../../src/device/prims_simple.h#L172-L180) · [接收进度位置](../../src/transport/p2p.cc#L525-L557) · [代理复制与事件](../../src/transport/p2p.cc#L750-L798)
+![图 8。发送内核填本卡 ceDevBuff，CPU 代理提交跨卡复制，接收内核从本卡接收槽写到用户 recvbuff。图中还标出两个 tail 与归还槽位的 head。](ce-diagrams/08-p2p-ce-device-buffer-copy.svg)
+
+**图 8 · 一笔数据经过哪三个动作。** GPU 0 和 GPU 1 的收发内核可以同时启动。图从上往下画的是**同一个槽**的数据依赖，连接控制信息单独标在虚线旁。[打开图 8 原图](ce-diagrams/08-p2p-ce-device-buffer-copy.svg)
+
+##### 1. 两组地址分别怎么进 GPU 内核
+
+| 传入 GPU 的信息 | 主机端怎样填值 | GPU 端从哪里取 |
+| --- | --- | --- |
+| **用户缓冲区的这一个数据段** | `p2pTaskAppend()` 把段起点存入 `ncclTaskP2p::buff`，`scheduleP2pTasksToPlan()` 取出它，`addP2pToPlan()` 填入相应 rank 的 `ncclDevWorkP2p::sendAddr` 或 `recvAddr`。 | `RunWorkBatch::run()` 先按通道用 `partBeg` 缩小到本通道的数据范围。`runSend()` 把 `work->sendAddr` 当输入，`runRecv()` 把 `work->recvAddr` 当输出，交给 `Primitives`。 |
+| **发送端 GPU 的协议槽基址** | `p2pSendProxySetup()` 在发送 GPU 分配 `ceDevBuff`。`p2pSendConnect()` 先把对端的 Simple 缓冲区地址交给发送代理保存为 `recvFifo`，再把 `send->conn.buffs[NCCL_PROTO_SIMPLE]` 换成发送 GPU 上的 `ceDevBuff`。 | 连接成功后，`ncclTransportP2pSetup()` 把 `ncclConnInfo` 复制到设备连接表。发送内核里的 `loadSendConn()` 从表中读 `buffs[NCCL_PROTO_SIMPLE]`，存到 `connEltsFifo`。 |
+| **接收端 GPU 的协议槽基址** | `p2pRecvConnect()` 把接收 GPU 自己的 Simple 协议缓冲区填入 `recv->conn.buffs[NCCL_PROTO_SIMPLE]`。它和发送代理保存的 `recvFifo` 指向接收 GPU 的同一块协议缓冲区，两端各自使用可访问的地址。 | `loadRecvConn()` 从设备连接表读取本卡的 `buffs[NCCL_PROTO_SIMPLE]`，也存到自己的 `connEltsFifo`。 |
+
+`setDataPtrs()` 把应用指针保存到线程组共享的 `userInput`、`userOutput` 字段。两端的 `connEltsFifo` 来自**另一组信息**，也就是连接表。内核复制时会把应用地址与协议槽地址配成一对。建连阶段的主机到设备 `cudaMemcpyAsync()` 只搬 `ncclConnInfo` 这份连接描述，实际通信的数据复制发生在后面的 GPU 收发工作和设备到设备复制中。[点对点任务与应用地址](../../src/enqueue.cc#L2395-L2408) · [任务取出与排程](../../src/enqueue.cc#L1078-L1098) · [设备工作字段](../../src/enqueue.cc#L907-L935) · [按通道缩小范围](../../src/device/sendrecv.h#L66-L83) · [换接和接收连接](../../src/transport/p2p.cc#L485-L558) · [连接描述传到设备](../../src/transport.cc#L206-L235) · [保存用户指针](../../src/device/prims_simple.h#L737-L742)
+
+##### 2. GPU 0 的发送内核怎样把 `sendbuff` 写进 `ceDevBuff`
+
+1. **启动 GPU 工作。** `scheduleP2pTasksToPlan()` 为点对点计划选择设备入口，组提交调用 `ncclLaunchKernel()`。主机用 `cuLaunchKernelEx()` 或 `cuLaunchKernel()` 提交 GPU 内核，`grid.x = countOneBits(plan->channelMask)`、`block.x = plan->threadPerBlock`。这些线程块由 GPU 调度到流式多处理器上执行。设备侧根据通道和线程束分配收发工作，本例的 Simple 发送线程组进入 `runSend<ProtoSimple<1,1>>()`。 [计划选择设备入口](../../src/enqueue.cc#L1039-L1049) · [组提交](../../src/group.cc#L299-L311) · [网格与线程块](../../src/enqueue.cc#L1565-L1574) · [CUDA 驱动启动](../../src/enqueue.cc#L1644-L1658) · [设备收发线程组](../../src/device/sendrecv.h#L103-L112) · [Simple 分派](../../src/device/sendrecv.h#L139-L170)
+2. **把本轮源、目的地址写进指针表。** `runSend()` 调用 `directSend(cursor, cursor, n)`，进入 `genericOp<0, 1, 0, 1, Input, -1>()`。这里有一个应用输入、一个发送连接，没有应用输出。线程组的 `tid == 0` 把 `userInput + srcIx + offset` 填入 `srcs[0]`。负责 `RoleWaitSend` 的线程在 `waitPeer()` 读连接的 `head`，等循环协议槽可用，再把 `connEltsFifo + (step % NCCL_STEPS) * connStepSize` 填到 `dsts[0]`。在本路径中 `connEltsFifo` 就是本卡的 `ceDevBuff`。函数名中的 `direct` 允许内核检查直接访问条件，这笔使用协议缓冲区的实际地址由 `waitPeer()` 的槽位分支决定。 [发送内核](../../src/device/sendrecv.h#L15-L29) · [发送包装函数](../../src/device/prims_simple.h#L857-L868) · [发送连接与槽跨度](../../src/device/prims_simple.h#L538-L572) · [等槽位和目标选择](../../src/device/prims_simple.h#L109-L163) · [填写应用地址](../../src/device/prims_simple.h#L228-L237)
+3. **GPU 工作线程真正读写字节。** `subBarrier()` 使参与搬运的线程在指针准备好后再使用指针表。然后 `genericOp()` 调用 `reduceCopy()`。在这一笔纯发送中，它拿到一个源和一个目的，执行复制。 `reduceCopyPacks()` 按线程束和线程编号分配数据范围，用 `ld_volatile_global()` 从 `srcs[0]` 读入 `acc[u]`，再用 `st_global()` 写到 `dsts[0]`。**因此实际复制的是 GPU 0 的线程从应用显存读，再向 GPU 0 的中转显存写。** [工作线程和同步](../../src/device/prims_simple.h#L193-L237) · [调用 `reduceCopy()`](../../src/device/prims_simple.h#L266-L294) · [线程分地址](../../src/device/common_kernel.h#L41-L55) · [读数据](../../src/device/common_kernel.h#L81-L98) · [写数据](../../src/device/common_kernel.h#L154-L176)
+4. **写好后再通知代理。** `waitPeer()` 在搬数据之前先写 `connFifo[step % NCCL_STEPS].size`。整个槽填好后，`barrier()` 汇合线程，`postPeer()` 在发送侧执行系统域内存栅栏并推进 `ceRecvMem->tail`。代理同时看到进度到达和该槽的字节数，才可开始读这个槽。 [记录长度](../../src/device/prims_simple.h#L122-L125) · [搬运后同步](../../src/device/prims_simple.h#L293-L295) · [发布发送进度](../../src/device/prims_simple.h#L172-L180) · [发送进度指针绑定](../../src/transport/p2p.cc#L504-L512)
+
+##### 3. 复制引擎搬过 NVLink，代理告诉 GPU 1 何时可以读
+
+`p2pSendProxyProgress()` 看到 `ceRecvMem->tail > sub->base + sub->transmitted` 后，从 `connFifo[buffSlot].size` 取本槽有效字节数。CPU 线程向自己的 CUDA 流提交下面这笔设备到设备复制，然后记录 `cudaEventRecord()`。
 
 ```cpp
-// p2pSendProxyProgress() 的设备到设备复制
 cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
                 resources->ceDevBuff + buffSlot * stepSize,
                 size, cudaMemcpyDeviceToDevice, resources->stream);
 ```
 
-`buffSlot = (sub->base + sub->transmitted) % NCCL_STEPS`。此处的 `stepSize = proxyState->buffSizes[NCCL_PROTO_SIMPLE] / NCCL_STEPS` 是协议缓冲区相邻槽起点的距离，`size` 是本槽有效数据长度。两边的偏移量用于各自的协议缓冲区。对比表中的 `segmentBytes` 用于选应用缓冲区里的 rank 数据段。一次 `cudaMemcpyAsync()` 提交一个就绪槽，发送内核和接收内核仍在本次集合通信的计划中。
+`buffSlot = (sub->base + sub->transmitted) % NCCL_STEPS`，`stepSize = proxyState->buffSizes[NCCL_PROTO_SIMPLE] / NCCL_STEPS` 是相邻协议槽的字节距离。这里交给复制引擎的目的地址是接收 GPU 的**协议槽**。`cudaEventQuery()` 返回成功后，代理才把 `sub->base + sub->done` 写入共享控制区的 `recvMem.tail`。这份进度与发送端的 `ceRecvMem->tail` 分别表示「发送槽已写好」和「接收槽已填好」。两个缓冲区的数据都在 GPU 显存，共享控制区传的是进度。 [协议、槽位、复制和事件](../../src/transport/p2p.cc#L750-L798) · [控制区分配](../../src/transport/p2p.cc#L626-L643)
+
+##### 4. GPU 1 的接收内核怎样把协议槽读进 `recvbuff`
+
+1. **接收内核等自己的 `tail`。** `runRecv<ProtoSimple<1,1>>()` 调用 `directRecv(cursor, n)`，进入 `genericOp<1, 0, 1, 0, -1, Output>()`。负责 `RoleWaitRecv` 的线程从 `recv->conn.tail` 轮询接收侧共享的 `recvMem.tail`，等它达到 `step + StepPerSlice`。这个内核可以比代理提交复制更早启动，读的是代理更新后的进度。 [接收内核](../../src/device/sendrecv.h#L32-L46) · [接收包装函数](../../src/device/prims_simple.h#L870-L875) · [接收进度绑定](../../src/transport/p2p.cc#L525-L536) · [读进度与等待](../../src/device/prims_simple.h#L109-L120) · [接收连接加载](../../src/device/prims_simple.h#L486-L516)
+2. **一对地址的方向和发送侧不同。** `waitPeer()` 把本卡接收协议槽填入 `srcs[0]`，线程组的 `tid == 0` 把 `userOutput + dstIx + offset` 填入 `dsts[0]`。`reduceCopy()` 仍用 GPU 线程的加载和存储。它现在从 GPU 1 的接收协议槽读，把字节写进 GPU 1 的用户 `recvbuff`。 [接收槽指针](../../src/device/prims_simple.h#L126-L163) · [填写输出地址并调用复制](../../src/device/prims_simple.h#L228-L285)
+3. **用完槽后归还发送方。** 线程汇合后，接收侧 `postPeer()` 推进连接的 `head`。收发连接的 `head` 接到同一份共享 `sendMem.head`。发送侧继续推进时用它确认循环槽是否已经可以覆盖。 [接收侧绑定 `head`](../../src/transport/p2p.cc#L531-L536) · [发送侧绑定同一份 `head`](../../src/transport/p2p.cc#L504-L509) · [接收侧加载 `head`](../../src/device/prims_simple.h#L495-L499) · [完成后更新进度](../../src/device/prims_simple.h#L172-L180)
+
+##### 5. 把应用偏移和协议槽偏移分开读
+
+假设每个 rank 的发送段为 **256 KiB**，rank 0 给 rank 1 的应用段从 `sendbuff + 256 KiB` 起算，rank 1 给来源 rank 0 留的段从 `recvbuff + 0` 起算。再假设所跟踪的通道从段内偏移 0 开始，当前块与分片的偏移也为 0，本槽的有效数据是 **128 KiB**，连接当前 `step=2`。默认 Simple 协议缓冲区是 4 MiB，`NCCL_STEPS=8`，相邻槽相隔 **512 KiB**。这里的槽号 `2 % 8 = 2`，对应偏移 **1 MiB**。
+
+| 执行者 | 源地址 | 目的地址 | 本次字节数 |
+| --- | --- | --- | --- |
+| GPU 0 的发送内核 | GPU 0 的 `sendbuff + 256 KiB` | GPU 0 的 `ceDevBuff + 1 MiB` | 128 KiB |
+| 复制引擎 | GPU 0 的 `ceDevBuff + 1 MiB` | GPU 1 的接收协议区 `recvFifo + 1 MiB` | 128 KiB |
+| GPU 1 的接收内核 | GPU 1 的接收协议区基址 `+ 1 MiB` | GPU 1 的 `recvbuff + 0` | 128 KiB |
+
+`256 KiB` 是按目标 rank 定位应用段的偏移，`1 MiB` 是按连接的步号定位协议槽的偏移。两套偏移各自计算。例中的有效数据只占槽的一部分，发送线程、代理和接收线程都只搬有效的 128 KiB。**所以方式 2 的 CUDA 复制这一段由复制引擎承担，方式 2 的整个发送仍有两端 GPU 内核的 SM 开销。** 源码能确认内核启动和执行逻辑，实际占用率还取决于通道、并发工作和 GPU 调度。 [应用段偏移](../../src/enqueue.cc#L2583-L2589) · [默认缓冲区与点对点分块](../../src/init.cc#L699-L721) · [槽数量](../../src/include/device.h#L23-L24) · [槽跨度与有效字节数](../../src/transport/p2p.cc#L762-L782)
 
 **对照方式 3。** 如果点对点连接成功而复制开关保持默认关闭，组提交通常走 `ncclLaunchKernel()`，设备收发工作进入 `runSend()` 和 `runRecv()`，分别调用 `directSend()` 和 `directRecv()`。按照该连接的读或写模式，由 GPU 内核跨卡读写。若连接配置了方式 2 但本笔选择低延迟协议，代理在协议检查处跳过 `cudaMemcpyAsync()`，这笔数据同样由设备内核推进。 [组提交](../../src/group.cc#L299-L311) · [设备收发和协议选择](../../src/device/sendrecv.h#L15-L46) · [发送侧协议选择](../../src/device/sendrecv.h#L149-L170) · [代理跳过低延迟协议](../../src/transport/p2p.cc#L762-L772)
 
