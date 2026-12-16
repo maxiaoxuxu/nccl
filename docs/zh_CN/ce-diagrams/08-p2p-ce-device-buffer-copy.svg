@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="1102" viewBox="0 0 1160 1102" role="img" aria-labelledby="title desc">
+<title id="title">方式 2 单槽搬运：两个 GPU 内核和一次跨卡复制</title>
+<desc id="desc">发送内核先将应用数据写入本地协议槽并发布长度和发送进度。CPU 代理提交跨卡复制并等待事件完成。接收内核等到接收侧进度更新，才把协议槽的数据写入应用接收缓冲区并归还槽位。</desc>
+<defs>
+<marker id="aCtrl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#49647e"/></marker>
+<marker id="aData" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#146953"/></marker>
+</defs>
+<style>
+text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;fill:#20334a}
+.title{font-size:31px;font-weight:700}.subtitle{font-size:17px;fill:#455b70}
+.lane{font-weight:700;font-size:22px}.head{font-weight:700;font-size:18px}
+.body{font-size:15.5px}.note{font-size:15px;fill:#435b72}
+.code{font-family:"DejaVu Sans Mono",Consolas,monospace;font-size:14px}
+.data{fill:none;stroke:#146953;stroke-width:3}
+.ctrl{fill:none;stroke:#49647e;stroke-width:2.3;stroke-dasharray:6 4;stroke-linejoin:round}
+.green{fill:#145844;font-size:17px;font-weight:700}
+</style>
+<rect x="0" y="0" width="1160" height="1102" rx="0" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.4"/>
+<text x="33" y="48" class="title">方式 2 ｜一个槽的数据如何经过两张 GPU</text>
+<text x="34" y="79" class="subtitle">以 rank 0 → rank 1 为例。两端 CUDA 内核可同时在运行，图中从上往下表示这一槽的依赖顺序。</text>
+<rect x="32" y="110" width="342" height="903" rx="12" fill="#eff6ff" stroke="#bdcde0" stroke-width="1.4"/>
+<text x="203" y="143" class="lane" text-anchor="middle">GPU 0 · 发送内核</text>
+<rect x="409" y="110" width="342" height="903" rx="12" fill="#fffaf0" stroke="#bdcde0" stroke-width="1.4"/>
+<text x="580" y="143" class="lane" text-anchor="middle">CPU · 发送代理线程</text>
+<rect x="786" y="110" width="342" height="903" rx="12" fill="#eff6ff" stroke="#bdcde0" stroke-width="1.4"/>
+<text x="957" y="143" class="lane" text-anchor="middle">GPU 1 · 接收内核</text>
+<rect x="47" y="166" width="312" height="155" rx="12" fill="#eaf3ff" stroke="#9ab5d6" stroke-width="1.4"/>
+<text x="62" y="192" class="head">① 填好发送协议槽</text>
+<text x="62" y="218" class="code">runSend() → directSend()</text>
+<text x="62" y="239" class="body">waitPeer() 等 head 有空位</text>
+<text x="62" y="260" class="body">reduceCopy() 读应用 sendbuff</text>
+<text x="62" y="281" class="body">并写本地 ceDevBuff 的指定槽。</text>
+<text x="62" y="302" class="note">两项读写由 GPU 线程执行。</text>
+<rect x="801" y="166" width="312" height="114" rx="12" fill="#eaf3ff" stroke="#9ab5d6" stroke-width="1.4"/>
+<text x="816" y="192" class="head">接收内核可以先启动</text>
+<text x="816" y="218" class="code">runRecv() → directRecv()</text>
+<text x="816" y="239" class="body">waitPeer() 轮询接收侧 tail。</text>
+<text x="816" y="260" class="note">未就绪，继续等这一槽。</text>
+<path d="M203 321V353H580V376" class="ctrl" marker-end="url(#aCtrl)"/>
+<text x="384" y="344" class="note" text-anchor="middle">postPeer() 在写好槽后发布发送侧 tail</text>
+<text x="394" y="373" class="note" text-anchor="middle">connFifo[slot].size 提供本槽长度</text>
+<rect x="424" y="378" width="312" height="147" rx="12" fill="#fff5df" stroke="#d7b778" stroke-width="1.4"/>
+<text x="439" y="404" class="head">② CPU 代理提交设备复制</text>
+<text x="439" y="430" class="code">p2pSendProxyProgress()</text>
+<text x="439" y="451" class="body">看见发送侧 ceRecvMem.tail 已推进。</text>
+<text x="439" y="472" class="code">cudaMemcpyAsync()</text>
+<text x="439" y="493" class="body">再在同一流记录 cudaEventRecord()。</text>
+<path d="M580 525V563" class="ctrl" marker-end="url(#aCtrl)"/>
+<rect x="47" y="564" width="1066" height="92" rx="12" fill="#e6f6ee" stroke="#89bca8" stroke-width="1.4"/>
+<text x="580" y="589" class="green" text-anchor="middle">CUDA 复制流执行跨卡搬运 · 这一段经 NVLink</text>
+<text x="80" y="630" class="body">GPU 0 · ceDevBuff 的槽</text>
+<path d="M339 624H817" class="data" marker-end="url(#aData)"/>
+<text x="830" y="630" class="body">GPU 1 · recvFifo 的槽</text>
+<path d="M580 656V681" class="ctrl" marker-end="url(#aCtrl)"/>
+<rect x="424" y="683" width="312" height="96" rx="12" fill="#fff5df" stroke="#d7b778" stroke-width="1.4"/>
+<text x="439" y="709" class="head">等复制事件完成</text>
+<text x="439" y="735" class="code">cudaEventQuery()</text>
+<text x="439" y="756" class="body">成功后推进接收侧共享 tail。</text>
+<path d="M736 735H957V808" class="ctrl" marker-end="url(#aCtrl)"/>
+<text x="839" y="724" class="note" text-anchor="middle">接收侧 tail 就绪</text>
+<rect x="801" y="810" width="312" height="150" rx="12" fill="#eaf3ff" stroke="#9ab5d6" stroke-width="1.4"/>
+<text x="816" y="836" class="head">③ 把数据写进应用接收区</text>
+<text x="816" y="862" class="body">waitPeer() 通过，取接收协议槽。</text>
+<text x="816" y="883" class="body">reduceCopy() 读接收槽</text>
+<text x="816" y="904" class="body">并写应用 recvbuff 对应段。</text>
+<text x="816" y="925" class="body">barrier() 后，postPeer() 更新 head。</text>
+<path d="M957 960V996H203V967" class="ctrl" marker-end="url(#aCtrl)"/>
+<text x="580" y="987" class="note" text-anchor="middle">接收端交还槽位，发送端后续复用这个槽时检查同一份 head</text>
+<rect x="47" y="910" width="312" height="55" rx="12" fill="#eaf3ff" stroke="#9ab5d6" stroke-width="1.4"/>
+<text x="62" y="943" class="head">后续发送 · 等槽位可复用</text>
+<text x="34" y="1052" class="subtitle">绿色实线表示显存数据搬运。蓝灰虚线表示提交与进度交接，两个 tail 分别表示发送槽就绪和接收槽就绪。</text>
+<text x="34" y="1079" class="note">步骤 ① 和 ③ 的读写都在各自本卡显存内执行，仍占用 GPU 线程块和流式多处理器。</text>
+</svg>
