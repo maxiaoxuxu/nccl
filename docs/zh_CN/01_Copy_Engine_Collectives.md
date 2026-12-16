@@ -564,6 +564,10 @@ if (plan->isCeColl) {
 
 [组提交原代码](../../src/group.cc#L299-L312) · [CUDA 驱动启动 API](../../src/enqueue.cc#L1644-L1658) · [设备收发入口](../../src/device/sendrecv.h#L15-L46)
 
+**`reduceCopy()` 在已经启动的内核里执行。** 以独立的点对点收发计划为例，主机的 `ncclLaunchKernel()` 用 `cuLaunchKernelEx()` 或 `cuLaunchKernel()` 启动 `__global__` 入口 `ncclDevKernel_SendRecv`。GPU 上线程块里的发送线程再依次执行 `RunWorkBatch::run() → runSend() → directSend() → genericOp() → reduceCopy()`。`reduceCopy()` 的签名是 `__device__ __forceinline__`，它的读写指令由**同一批已经启动的 GPU 线程**完成。一次 `reduceCopy()` 不会再次调用 `ncclLaunchKernel()`，也不会为当前槽再启动一批线程块。`runSend()` 在内核里循环处理本通道的数据块。
+
+发送端这次调用的源、目的地址也可以在代码里对上。`runSend()` 用 `work->sendAddr` 提供应用段，`genericOp()` 把该段加上本轮偏移后填入 `srcs[0]`。发送连接的 `buffs[NCCL_PROTO_SIMPLE]` 在建连时已换成 `ceDevBuff`，`waitPeer()` 用当前步号算出本地槽地址并填入 `dsts[0]`。当 `reduceCopy()` 用设备线程加载和存储这两个地址时，就是 **GPU 0 的 SM 正在把应用数据写入本卡 `ceDevBuff`**。 [选择收发入口](../../src/enqueue.cc#L1039-L1049) · [声明 GPU 内核入口](../../src/device/common.h#L385-L409) · [发送循环](../../src/device/sendrecv.h#L15-L29) · [设备函数签名](../../src/device/common_kernel.h#L269-L285) · [把地址换成本地槽](../../src/transport/p2p.cc#L504-L512) · [按步号算槽地址](../../src/device/prims_simple.h#L141-L163) · [准备源地址及执行 `reduceCopy()`](../../src/device/prims_simple.h#L228-L294) · [GPU 线程加载](../../src/device/common_kernel.h#L81-L98) · [GPU 线程存储](../../src/device/common_kernel.h#L154-L176)
+
 | 方式 2 里谁执行 | 它做的具体工作 |
 | --- | --- |
 | **发送侧 GPU 内核，占用发送卡的 SM** | `runSend()` 从本次工作的 `sendAddr` 取应用地址，按 `cursor` 分块。`waitPeer()` 等发送槽可用，线程执行 `reduceCopy()`，把应用数据写入本卡 `ceDevBuff`。写完发布长度和发送侧 `tail`，代理才能读这一槽。 |
@@ -578,7 +582,7 @@ if (plan->isCeColl) {
 
 ### 3.4 单槽传输 · 两端内核怎样交给 CPU 代理
 
-**这里仍然调用常规的 GPU 收发内核。** `NCCL_P2P_USE_CUDA_MEMCPY=1` 改的是点对点连接的缓冲区和发送代理回调。两个 GPU 内核负责本卡显存读写，复制引擎负责两张 GPU 的中转槽之间的搬运。方式 1 的集合计划才走 `ncclLaunchCeColl()`，在注册好的用户缓冲区之间直接复制。下文只追已建成 GPU 点对点写连接、选中 `NCCL_PROTO_SIMPLE`、使用协议槽的 rank 0 → rank 1 发送。
+**这里仍然调用常规的 GPU 收发内核。** `NCCL_P2P_USE_CUDA_MEMCPY=1` 改的是点对点连接的缓冲区和发送代理回调。**「复制引擎只搬其中一段」指的是同一份数据端到端经过的中间一跳。** 发送 SM 把这一槽的有效数据写入本卡 `ceDevBuff`，复制引擎再把这些字节从 GPU 0 的 `ceDevBuff` 搬到 GPU 1 的 `recvFifo`，最后接收 SM 把同一份数据写入应用 `recvbuff`。对这笔符合条件的发送，每个就绪槽的有效字节都由复制引擎搬过 NVLink。方式 1 的集合计划才走 `ncclLaunchCeColl()`，在注册好的用户缓冲区之间直接复制。下文只追已建成 GPU 点对点写连接、选中 `NCCL_PROTO_SIMPLE`、使用协议槽的 rank 0 → rank 1 发送。
 
 <a id="figure-p2p-ce-device-buffer-copy"></a>
 
@@ -621,7 +625,7 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 | 复制引擎 | GPU 0 的 `ceDevBuff + 1 MiB` | GPU 1 的接收协议区 `recvFifo + 1 MiB` | 128 KiB |
 | GPU 1 的接收内核 | GPU 1 的接收协议区基址 `+ 1 MiB` | GPU 1 的 `recvbuff + 0` | 128 KiB |
 
-`256 KiB` 是按目标 rank 定位应用段的偏移，`1 MiB` 是按连接的步号定位协议槽的偏移。两套偏移各自计算。例中的有效数据只占槽的一部分，发送线程、代理和接收线程都只搬有效的 128 KiB。**所以方式 2 的 CUDA 复制这一段由复制引擎承担，方式 2 的整个发送仍有两端 GPU 内核的 SM 开销。** 源码能确认内核启动和执行逻辑，实际占用率还取决于通道、并发工作和 GPU 调度。 [应用段偏移](../../src/enqueue.cc#L2583-L2589) · [默认缓冲区与点对点分块](../../src/init.cc#L699-L721) · [槽数量](../../src/include/device.h#L23-L24) · [槽跨度与有效字节数](../../src/transport/p2p.cc#L762-L782)
+`256 KiB` 是按目标 rank 定位应用段的偏移，`1 MiB` 是按连接的步号定位协议槽的偏移。两套偏移各自计算。例中的槽跨度虽为 512 KiB，`connFifo[buffSlot].size` 只记录有效的 128 KiB。表里三行跟踪的是**同一份 128 KiB**，不是把 128 KiB 分给 SM 和复制引擎各搬一部分。中间这行的 `cudaMemcpyAsync()` 取 `size = 128 * 1024`，让复制引擎把这 128 KiB **完整搬过 NVLink 一次**。前后两行都在各自的本卡显存内完成，使用已启动的 NCCL GPU 内核，所以整笔发送仍有两端的 SM 开销。 源码能确认内核启动和执行逻辑，实际占用率还取决于通道、并发工作和 GPU 调度。 [应用段偏移](../../src/enqueue.cc#L2583-L2589) · [默认缓冲区与点对点分块](../../src/init.cc#L699-L721) · [槽数量](../../src/include/device.h#L23-L24) · [槽跨度与有效字节数](../../src/transport/p2p.cc#L762-L782)
 
 <a id="p2p-ce-why-staging"></a>
 
