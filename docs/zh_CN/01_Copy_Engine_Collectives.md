@@ -160,7 +160,7 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 #### 2.3.1 支持清单与不支持的原因
 
-**图 7 · 方式 1。** 本节的支持列表对应集合级 `ce_coll.cc` 的入口。
+**下表只判断方式 1，即整次集合调用能否进入 `ce_coll.cc`。** `AllGather`、`AlltoAll`、`Gather`、`Scatter` 都可在常规执行时对符合条件的机内发送使用方式 2。方式 2 由发送连接的传输类型、回调和协议决定，见[第 3.1 节的对照](#collectives-using-p2p-ce)。
 
 `ncclCeImplemented()` 检查操作是否在支持列表里，`ncclLaunchCeColl()` 列出实际可提交的实现。以下将两处 `switch` 与公开接口、设备侧实现对照。 [支持列表](../../src/ce_coll.cc#L82-L99) · [复制引擎分派](../../src/ce_coll.cc#L589-L609)
 
@@ -479,11 +479,31 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 | --- | --- |
 | 选中 `p2pTransport` | `p2pCanConnect()` 检查拓扑和对等访问。启用该复制模式时，若 `intermediateRank != -1`，函数拒绝这条需要中间 GPU 的连接。普通 InfiniBand/RoCE 跨机链路也不会通过 GPU 点对点拓扑检查。 [点对点连接检查](../../src/transport/p2p.cc#L122-L141) · [主机检查](../../src/graph/paths.cc#L282-L295) |
 | **`NCCL_P2P_USE_CUDA_MEMCPY=1` 对应方式 2**，在初始化前设置，连接使用写模式 | 默认值是 `0`。`initCeOperation()` 在开关启用时把 `p2pSendProxyConnect()` 和 `p2pSendProxyProgress()` 注册为发送侧回调。此路径使用传输层缓冲区及映射，选择条件独立于第 2.3 节的对称窗口和零线程块策略。 [参数默认值](../../src/transport/p2p.cc#L114-L117) · [回调注册](../../src/transport/p2p.cc#L1127-L1144) |
-| 这笔发送使用 `NCCL_PROTO_SIMPLE` | `addP2pToPlan()` 分发送和接收方向选协议。如果该方向涉及的连接均有低延迟协议缓冲区，而且字节数不超过 `nChannelsMax * ncclParamP2pLLThreshold()`，则选 `NCCL_PROTO_LL`。`p2pSendProxyProgress()` 对这个协议直接跳过 CUDA 复制。 [协议选择](../../src/enqueue.cc#L806-L835) · [代理协议判断](../../src/transport/p2p.cc#L762-L772) |
+| 这笔发送使用 `NCCL_PROTO_SIMPLE` | 逐对端收发任务由 `addP2pToPlan()` 分方向选择协议。保留为集合任务的操作由集合调优选协议，`calcCollChunking()` 把它写进代理操作。两路最终都由 `p2pSendProxyProgress()` 检查 `args->protocol`，只给 Simple 提交 CUDA 复制。 [逐对端协议选择](../../src/enqueue.cc#L806-L835) · [集合协议结果](../../src/enqueue.cc#L414-L424) · [传给集合代理](../../src/enqueue.cc#L2127-L2149) · [代理检查](../../src/transport/p2p.cc#L762-L772) |
 
 **写模式要看接收端返回的连接信息。** `p2pSendSetup()` 在启用复制时强制自己的 `useRead=0`，但 `p2pRecvSetup()` 仍把 `p2pGetInfo()` 的结果写进返回给发送端的 `info->read`。如果接收端返回 `read=1`，`p2pSendConnect()` 在复制模式没有 `sendDevMem`，会走源码中的错误分支。同计算能力为 8.0 的 GPU 经 NVLink 时，拓扑代码默认可能选读模式。对此应让各进程设置 `NCCL_P2P_READ_ENABLE=0`，使建连双方均选写模式。 [读取设置](../../src/transport/p2p.cc#L308-L321) · [读模式的默认拓扑条件](../../src/graph/paths.cc#L368-L372) · [发送建连参数](../../src/transport/p2p.cc#L360-L423) · [接收端返回信息](../../src/transport/p2p.cc#L429-L479) · [交换信息后调用发送侧连接函数](../../src/transport.cc#L175-L216) · [发送侧读模式检查](../../src/transport/p2p.cc#L485-L512)
 
-**协议算例。** 跨机场景中，假设该次计划的 `nChannelsMax=4`，每个发送通道均有低延迟缓冲区，并使用默认 `NCCL_P2P_LL_THRESHOLD=16384`。判定阈值是 `4 × 16384 = 65536` 字节。root 发给某个 rank 的数据段为 32 KiB 时选 `NCCL_PROTO_LL`，机内这笔跳过 CUDA 复制；数据段为 256 KiB 时选 `NCCL_PROTO_SIMPLE`，满足机内写连接和开关条件才提交设备到设备复制。比较的是**发给某一个 rank 的数据段大小**，它与 root 发送缓冲区的总长是两个量。这个阈值属于点对点计划，集合复制引擎的 `ncclCeScatter()` 不走这一段协议选择。 [默认值](../../src/enqueue.cc#L779-L780) · [按方向选协议](../../src/enqueue.cc#L806-L838) · [代理跳过低延迟协议](../../src/transport/p2p.cc#L762-L782)
+**逐对端协议算例。** 以已拆成 `ncclTaskP2p` 的 `Scatter` 为例。跨机场景中，假设该次计划的 `nChannelsMax=4`，每个发送通道均有低延迟缓冲区，并使用默认 `NCCL_P2P_LL_THRESHOLD=16384`。判定阈值是 `4 × 16384 = 65536` 字节。root 发给某个 rank 的数据段为 32 KiB 时选 `NCCL_PROTO_LL`，机内这笔跳过 CUDA 复制；数据段为 256 KiB 时选 `NCCL_PROTO_SIMPLE`，满足机内写连接和开关条件才提交设备到设备复制。比较的是**发给某一个 rank 的数据段大小**，它与 root 发送缓冲区的总长是两个量。这个阈值属于 `addP2pToPlan()`。`ncclCeScatter()` 走集合复制，常规 `AllGather` 走集合算法调优，两者都不用这条逐对端消息阈值。 [默认值](../../src/enqueue.cc#L779-L780) · [按方向选协议](../../src/enqueue.cc#L806-L838) · [代理跳过低延迟协议](../../src/transport/p2p.cc#L762-L782)
+
+<a id="collectives-using-p2p-ce"></a>
+
+#### 3.1.1 哪些集合的常规执行会用到方式 2
+
+**方式 1 判断集合函数类型，方式 2 判断发送连接。** 已按方式 1 执行的集合直接走 `ncclLaunchCeColl()`。下表看的是常规实现中某条机内发送连接，前提是选中 `p2pTransport`、复制开关已开启、点对点写连接建立成功、使用 `NCCL_PROTO_SIMPLE`，且数据经过协议槽。
+
+| 第 2.3.1 节中的操作 | 常规任务怎样入队 | 方式 2 在哪里发生 |
+| --- | --- | --- |
+| `AlltoAll`、`Gather`、`Scatter` | `taskAppend()` 用 `p2pTaskAppend()` 拆成逐对端发送和接收任务。 | `ncclPatternSend` / `ncclPatternRecv` 使用对端连接槽 `connIndex=1`。符合条件的 GPU 发送连接交给 `p2pSendProxyProgress()`。 |
+| `AllGather` | 走 `collTaskAppend()`，保留为集合任务。 | 以环形算法的 Simple 协议为例，`ncclPatternRing` 使用通道前驱与后继的连接槽 `connIndex=0`。合格的机内后继发送同样走 `p2pSendProxyProgress()`。 |
+| `Broadcast`、`AllReduce`、`ReduceScatter`、`Reduce` | 在 2.28.9 走常规集合任务。 | 它们也有使用 Simple 协议的环形实现，按单向流水或环的连接推进。符合条件的机内发送可用方式 2，归约和转发编排仍由 GPU 集合内核处理。 |
+
+[任务入队](../../src/enqueue.cc#L2573-L2612) · [环形与流水模式](../../src/enqueue.cc#L1985-L2015) · [集合连接槽](../../src/proxy.cc#L587-L602) · [逐对端连接槽](../../src/proxy.cc#L709-L713) · [广播 Simple 内核](../../src/device/broadcast.h#L64-L69) · [全归约 Simple 内核](../../src/device/all_reduce.h#L232-L239) · [归约分发 Simple 内核](../../src/device/reduce_scatter.h#L58-L64) · [归约到根 Simple 内核](../../src/device/reduce.h#L56-L62)
+
+**常规 `AllGather` 走环形算法和 Simple 协议时，函数这样接起来。**
+
+1. `scheduleCollTasksToPlan()` 既创建集合内核工作，也给各通道登记代理操作。`calcCollChunking()` 将 `ncclPatternRing` 和 `NCCL_PROTO_SIMPLE` 传给代理。GPU 仍运行环形 `AllGather` 的收集和转发内核。 [环形模式](../../src/enqueue.cc#L2000-L2005) · [代理协议与模式](../../src/enqueue.cc#L2127-L2149) · [登记内核工作和代理操作](../../src/enqueue.cc#L704-L727) · [环形内核](../../src/device/all_gather.h#L37-L70)
+2. `ncclProxySaveOp()` 对 `ring->next` 调用 `SaveProxy(..., proxySend, ..., 0, ...)`，从这个发送连接取回调。建连选了 `p2pTransport` 且开启复制时，`p2pSendConnect()` 把该连接的 `proxyProgress` 绑定到 `p2pSendProxyProgress()`。 [建立环形连接](../../src/transport/generic.cc#L18-L25) · [查连接回调](../../src/proxy.cc#L565-L602) · [绑定回调](../../src/transport/p2p.cc#L504-L520) · [安装复制回调](../../src/transport/p2p.cc#L1134-L1144)
+3. `p2pSendProxyProgress()` 检查 `args->protocol` 和当前槽的就绪进度，随后在 `ceDevBuff` 和 `recvFifo` 之间提交 `cudaMemcpyAsync()`。假设两机各两卡，一个通道的环是 `0 → 1 → 2 → 3 → 0`，rank 0、1 同机且 2、3 同机，那么合格的 `0 → 1`、`2 → 3` 可用方式 2，`1 → 2`、`3 → 0` 的跨机发送仍经网络后端。 [代理的协议与槽条件](../../src/transport/p2p.cc#L750-L798) · [网络代理](../../src/transport/net.cc#L1313-L1323)
 
 ### 3.2 建连与排程 · 两组地址分别怎么进 GPU 内核
 
