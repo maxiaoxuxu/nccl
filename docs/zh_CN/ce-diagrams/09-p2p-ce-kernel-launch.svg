@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="906" viewBox="0 0 1160 906" role="img" aria-labelledby="title desc">
+<title id="title">方式 2 的 GPU 内核从哪里来，怎样启动</title>
+<desc id="desc">构建时生成并编译收发内核。初始化时查询内核属性；组提交打包工作，查询 CUDA 驱动函数句柄后调用驱动启动函数，进入 GPU 收发代码。</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#486783"/></marker></defs>
+<style>
+text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;fill:#20334a}
+.title{font-size:30px;font-weight:700}.sub{font-size:16px;fill:#4b6279}
+.head{font-size:19px;font-weight:700}.body{font-size:16px}
+.code{font-family:"DejaVu Sans Mono",Consolas,monospace;font-size:15.5px}
+</style>
+<rect x="0" y="0" width="1160" height="906" rx="0" fill="#f7f9fc" stroke="#f7f9fc" stroke-width="1.4"/>
+<text x="34" y="47" class="title">方式 2 ｜GPU 收发内核从哪里来，怎样启动</text>
+<text x="35" y="75" class="sub">主机提交的内核负责两个本卡协议槽的填取。CPU 代理提交跨卡复制，见图 8。</text>
+<rect x="35" y="107" width="531" height="116" rx="12" fill="#ffffff" stroke="#b2c5dc" stroke-width="1.4"/>
+<text x="52" y="134" class="head">构建 NCCL · 内核随库编入</text>
+<text x="52" y="160" class="body">generate.py 生成 sendrecv.cu 和 host_table.cc</text>
+<text x="52" y="182" class="body">nvcc 编译及设备链接，提供 ncclDevKernel_SendRecv</text>
+<rect x="594" y="107" width="531" height="116" rx="12" fill="#ffffff" stroke="#b2c5dc" stroke-width="1.4"/>
+<text x="611" y="134" class="head">通信器初始化 · 查询和设置属性</text>
+<text x="611" y="160" class="code">ncclInitKernelsForDevice() → cudaFuncGetAttributes()</text>
+<text x="611" y="182" class="body">按条件调用 cudaFuncSetAttribute()，设置共享内存属性。</text>
+<path d="M566 164L593 164" stroke="#486783" stroke-width="2.3" marker-end="url(#a)"/>
+<path d="M859 223L859 247" stroke="#486783" stroke-width="2.3" marker-end="url(#a)"/>
+<rect x="123" y="248" width="914" height="105" rx="12" fill="#ffffff" stroke="#b2c5dc" stroke-width="1.4"/>
+<text x="140" y="275" class="head">NCCL 组提交 · 选择本计划的函数与工作批次</text>
+<text x="140" y="301" class="code">doLaunches() → ncclLaunchPrepare() → scheduleP2pTasksToPlan()</text>
+<text x="140" y="323" class="body">纯收发算例从 ncclDevKernelForFunc 取收发内核地址，写入 plan-&gt;kernelFn。</text>
+<path d="M580 353L580 373" stroke="#486783" stroke-width="2.3" marker-end="url(#a)"/>
+<rect x="123" y="374" width="914" height="101" rx="12" fill="#ffffff" stroke="#b2c5dc" stroke-width="1.4"/>
+<text x="140" y="401" class="head">持有工作描述和当前设备，进入 ncclLaunchKernel()</text>
+<text x="140" y="427" class="body">cudaSetDevice(comm-&gt;cudaDev)，uploadWork() 准备 ncclDevWorkP2p。</text>
+<text x="140" y="449" class="body">grid.x = 有工作的通道数，block.x = plan-&gt;threadPerBlock，stream 取自计划。</text>
+<path d="M580 475L580 495" stroke="#486783" stroke-width="2.3" marker-end="url(#a)"/>
+<rect x="123" y="496" width="914" height="91" rx="12" fill="#ffffff" stroke="#b2c5dc" stroke-width="1.4"/>
+<text x="140" y="523" class="head">获取 CUDA 驱动函数句柄</text>
+<text x="140" y="549" class="code">cudaGetFuncBySymbol(&amp;fn, plan-&gt;kernelFn) → CUfunction fn</text>
+<path d="M580 587L580 607" stroke="#486783" stroke-width="2.3" marker-end="url(#a)"/>
+<rect x="123" y="608" width="914" height="110" rx="12" fill="#e6f3ff" stroke="#b2c5dc" stroke-width="1.4"/>
+<text x="140" y="635" class="head">CUDA 驱动提交 GPU 网格</text>
+<text x="140" y="661" class="body">编译和驱动版本均至少 11.8 → cuLaunchKernelEx()；其余 → cuLaunchKernel()。</text>
+<text x="140" y="683" class="body">传入函数句柄、网格和线程块维度、共享内存、stream 与打包参数。</text>
+<path d="M580 718L580 738" stroke="#486783" stroke-width="2.3" marker-end="url(#a)"/>
+<rect x="123" y="739" width="914" height="112" rx="12" fill="#e9f7ee" stroke="#b2c5dc" stroke-width="1.4"/>
+<text x="140" y="766" class="head">GPU · 按通道加载工作并分派收发线程</text>
+<text x="140" y="792" class="code">ncclDevKernel_SendRecv → ncclKernelMain() → RunWorkBatch::run()</text>
+<text x="140" y="814" class="body">runSend&lt;ProtoSimple&lt;1,1&gt;&gt;() 或 runRecv&lt;ProtoSimple&lt;1,1&gt;&gt;() · 继续看图 8。</text>
+<text x="35" y="879" class="sub">属性查询、句柄获取、网格提交分别是三个阶段。图中内核名以独立的纯点对点收发计划为例。</text>
+</svg>
