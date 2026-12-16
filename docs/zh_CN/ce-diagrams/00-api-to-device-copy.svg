@@ -1,20 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="2945" viewBox="0 0 1200 2945" role="img" aria-labelledby="title desc">
-<title id="title">从 ncclAlltoAll() 到 cudaMemcpyAsync()：谁调用谁</title>
-<desc id="desc">NCCL 2.28.9 · 从上往下跟执行顺序 · 同一份 [130, 131] 共 8 B，从 rank 1 写往 rank 3</desc>
+<title id="title">方式 1 ｜AlltoAll 零线程块集合复制</title>
+<desc id="desc">NCCL 2.28.9 · ncclAlltoAll() 经 ncclCeLaunchBatchOps() 逐笔提交 · [130, 131] 从 rank 1 写往 rank 3（8 B）</desc>
 <defs><marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker><marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker></defs>
 <rect width="1200" height="2945" fill="#eff5fa"/>
 <g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
-<text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">从 ncclAlltoAll() 到 cudaMemcpyAsync()：谁调用谁</text>
-<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 从上往下跟执行顺序 · 同一份 [130, 131] 共 8 B，从 rank 1 写往 rank 3</text>
-<rect x="36" y="105" width="1128" height="117" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
-<text x="53" y="135" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">算例条件 · 首次使用复制引擎，固定走逐笔提交</text>
-<text x="53" y="164" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">用户窗口已注册。阻塞式组提交，单用户 stream，无外层组，无 CUDA 图捕获。</text>
-<text x="53" y="191" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">CUDART_VERSION=12060，driverVersion=12080。四个 rank，各自提交自己的复制清单。</text>
-<rect x="36" y="237" width="1128" height="143" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="36" y="52" font-size="34" font-weight="700" fill="#19344c" text-anchor="start">方式 1 ｜AlltoAll 零线程块集合复制</text>
+<text x="36" y="84" font-size="19" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 从 ncclAlltoAll() 到逐笔 cudaMemcpyAsync() 的算例 · rank 1 的用户发送槽写入 rank 3 的用户接收槽</text>
+<rect x="36" y="105" width="1128" height="124" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="53" y="133" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">算例条件 · 首次进入集合复制分支，演示 CUDA 逐笔提交</text>
+<text x="53" y="155" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">四个 rank 位于同一 NVLink 域，comm-&gt;nNodes == 1、symmetricSupport 为真。</text>
+<text x="53" y="177" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">发送与接收窗口均带 NCCL_WIN_COLL_SYMMETRIC，策略为 NCCL_CTA_POLICY_ZERO。</text>
+<text x="53" y="198" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">阻塞式组提交，单用户 stream，无显式外层组，无 CUDA 图捕获。</text>
+<text x="53" y="219" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">CUDART_VERSION=12060，driverVersion=12080 → ncclCeLaunchBatchOps() 调用 cudaMemcpyAsync()。</text>
+<rect x="36" y="237" width="1128" height="151" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="53" y="267" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">读图标记 · 每一行都从左往右读</text>
 <text x="53" y="296" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">调用 →：左边执行右边函数。回调 →：左边通过任务的函数指针调用右边函数。</text>
 <text x="53" y="323" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">返回 ⇢：左侧函数结束，恢复右侧调用者。传参 ⇢：标明数据或参数从哪来、交给谁。</text>
 <text x="53" y="350" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">数据写入 →：GPU 把源设备内存的字节写到目标设备内存。</text>
+<text x="53" y="375" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">若整次调用拆成点对点任务，见图 7。方式 2 的 CUDA 复制由 p2pSendProxyProgress() 提交。</text>
 <rect x="36" y="406" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="54" y="431" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">1</text>
 <text x="88" y="431" font-size="24" font-weight="700" fill="#19344c" text-anchor="start">公开入口与任务入队 · 入队结束后回到接口内部提交组</text>
@@ -41,7 +44,7 @@
 <text x="614" y="684" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">ceCollTaskAppend()</text>
 <path d="M528 686H594" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <text x="561" y="677" font-size="15" font-weight="700" fill="#205f92" text-anchor="middle">调用</text>
-<text x="55" y="708" font-size="16" font-weight="400" fill="#425e73" text-anchor="start">enqueue.cc:2580–2581 · 条件通过后把用户指针和窗口装进任务并入 collCeTaskQueue，首次另登记初始化任务。</text>
+<text x="55" y="708" font-size="16" font-weight="400" fill="#425e73" text-anchor="start">enqueue.cc:2580–2581 · 集合条件全通过，才把用户指针与窗口送入 collCeTaskQueue；首次还登记初始化任务。</text>
 <rect x="36" y="728" width="1128" height="62" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="55" y="753" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">ceCollTaskAppend()</text>
 <text x="614" y="753" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">taskAppend()</text>
@@ -149,7 +152,7 @@
 <text x="614" y="1982" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">cudaMemcpyAsync()</text>
 <path d="M528 1984H594" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <text x="561" y="1975" font-size="15" font-weight="700" fill="#205f92" text-anchor="middle">调用</text>
-<text x="55" y="2006" font-size="16" font-weight="400" fill="#425e73" text-anchor="start">ce_coll.cc:352–357 · i=2，提交 cudaMemcpyAsync(peerRecvBuff, srcPtr, 8, cudaMemcpyDeviceToDevice, stream)。</text>
+<text x="55" y="2006" font-size="16" font-weight="400" fill="#425e73" text-anchor="start">ce_coll.cc:352–357 · i=2，cudaMemcpyAsync(peerRecvBuff, srcPtr, 8, cudaMemcpyDeviceToDevice, stream)。</text>
 <rect x="36" y="2026" width="1128" height="62" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="55" y="2051" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">ncclCeLaunchBatchOps()</text>
 <text x="614" y="2051" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">ncclCeAlltoAll()</text>
