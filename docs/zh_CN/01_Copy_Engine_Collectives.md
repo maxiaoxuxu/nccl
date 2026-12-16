@@ -2,7 +2,7 @@
 
 本文对应 `v2.28.9-1`，源码基线为 [`dbc86fd06e8b`](https://github.com/maxiaoxuxu/nccl/commit/dbc86fd06e8b0c4517b95d8958a09ccacf9520c9)。分析覆盖从公开集合通信接口到 CUDA 复制提交的完整链路，示例数值从源码推导。
 
-**源码能确认 `ncclCeLaunchBatchOps()` 向 CUDA 提交了哪一笔复制，以及它在 stream 上的顺序。** `cudaMemcpyAsync()` 之后何时开始设备读写，由 CUDA 调度。接收 rank 的后续工作在完成同步之后读取整轮结果。要比较这三个时刻，看[图 4](#figure-stream-sync-and-copy)。
+**方式 1 的源、目的和长度由 `ncclCeLaunchBatchOps()` 提交给 CUDA。** 设备何时开始复制由 CUDA 调度。接收 rank 的后续工作在完成同步后读取结果。要比较提交、搬运开始和数据可读这三个时刻，看[图 4](#figure-stream-sync-and-copy)。
 
 下文把证据分为三层：**NCCL 源码**确认分支、参数和提交顺序；**CUDA 与 NVIDIA 文档**说明流的执行语义及复制引擎路径的设计；**主机侧对照**检查原函数生成的地址和调用记录。具体硬件引擎编号、实际传输开始时间和实测链路属于运行时观测。
 
@@ -18,15 +18,28 @@
 
 [2.12.12 环形归约原语](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/collectives/device/all_reduce.h#L290-L325) · [2.12.12 点对点传输表](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/transport/p2p.cc#L1017-L1022) · [2.12.12 单 rank 分支](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/1eb87331326a08d75532f77d7e1c1cd33ab9b885/src/enqueue.cc#L1914-L1921) · [2.27.7 传输开关](https://github.com/NVIDIA/nccl/blob/v2.27.7-1/src/transport/p2p.cc#L114-L117) · [2.27.7 安装代理](https://github.com/NVIDIA/nccl/blob/v2.27.7-1/src/transport/p2p.cc#L1209-L1220) · [2.28.9 官方零线程块条件](https://docs.nvidia.com/deeplearning/nccl/archives/nccl_2289/user-guide/docs/usage/bufferreg.html#zero-cta-optimization)
 
-先看同一张图中**从 `ncclAlltoAll()` 到 `cudaMemcpyAsync()`，再到 rank 3 显存实际写入**的全过程。总图固定走逐笔复制路径，后面的图 1 到图 5 放大总图中的各个阶段。
+<a id="ce-two-copy-entrypoints"></a>
+
+### 两个 `cudaMemcpyAsync()` 分别在搬什么
+
+| 比较项 | 方式 1 · 集合通信的复制引擎 | 方式 2 · 点对点传输的复制引擎 |
+| --- | --- | --- |
+| **何时选中** | `taskAppend()` 为整次集合调用选实现。满足对称窗口、通信器范围、操作和驱动等条件，并设置 `NCCL_CTA_POLICY_ZERO`，才进入 `ceCollTaskAppend()`。 | 已进入点对点收发路径。初始化读取默认关闭的 `NCCL_P2P_USE_CUDA_MEMCPY`，启用时注册发送代理回调。该发送实际选中支持复制的 GPU 点对点写连接，且使用 `NCCL_PROTO_SIMPLE`，代理才提交数据复制。 |
+| **谁调用 CUDA** | 组提交调用 `ncclLaunchCeColl()`，再调用 `ncclCeAlltoAll()` 等集合实现。集合实现调用 `ncclCeLaunchBatchOps()`，按 CUDA 条件选择逐笔或批量接口。 | CPU 代理的 `progressOps()` 通过 `op->progress` 调用 `p2pSendProxyProgress()`，由它在发送代理专用的 CUDA stream 上调用 `cudaMemcpyAsync()`。 |
+| **传进去的两个地址是什么** | 源是应用的 `sendbuff` 数据段，目标是根据对称窗口偏移得到的对端应用 `recvbuff` 地址。 | 源是发送 GPU 上的 `ceDevBuff` 协议槽，目标是对端 GPU 上的 `recvFifo` 协议槽。发送内核先写本地槽，接收内核最后把对端协议槽读入应用 `recvbuff`。 |
+| **谁保证接收方可以读** | 集合函数在复制前后调用 `ncclMemOpSync()`，在 stream 上衔接参与 rank 的就绪和完成。该集合计划直接进入 `ncclLaunchCeColl()`，无需提交 NCCL 收发内核。 | 发送代理在复制流记录事件，`cudaEventQuery()` 成功后推进接收侧 `tail`。收发仍由 NCCL 设备内核处理，只有跨 GPU 的槽间复制交给复制引擎。 |
+
+「安装 `p2pSendProxyProgress()`」指 `initCeOperation()` 给 `p2pTransport.send.proxyProgress` 设置函数指针，供使用这个传输的连接调度。安装回调和实际发起复制发生在不同阶段；实际提交前还要等发送 GPU 发布当前槽的字节数及进度。**两个开关也在不同层级生效。** 关闭点对点复制开关时，符合条件的集合调用依然可以走方式 1；跨两台普通 InfiniBand/RoCE 机器的集合调用，可以在拆成收发任务后对同机发送使用方式 2。方式 3 是由 GPU 内核完成跨卡读写的常规点对点路径。[集合入队条件](../../src/enqueue.cc#L2573-L2589) · [组提交分派](../../src/group.cc#L299-L310) · [注册代理回调](../../src/transport/p2p.cc#L1134-L1144) · [代理保存目标地址和创建流](../../src/transport/p2p.cc#L687-L697) · [函数指针调用](../../src/proxy.cc#L754-L762) · [复制与完成通知](../../src/transport/p2p.cc#L750-L798)
+
+首图放大 **方式 1 的逐笔复制算例**。从 `ncclAlltoAll()` 经 `ncclCeAlltoAll()` 和 `ncclCeLaunchBatchOps()`，追到 rank 3 的用户接收槽。首图中的 8 字节用来跟踪用户数据。在方式 2 中，同样大小的消息若选中 `NCCL_PROTO_LL`，代理会跳过 CUDA 复制。[点对点协议选择](../../src/enqueue.cc#L806-L835) · [代理协议检查](../../src/transport/p2p.cc#L762-L772)
 
 要先判断走哪种方式，从[第 3 节的静态总图](#two-level-ce-selection)开始。想追完整的集合复制调用，接着看第 4～6 节。想看两台机器上的机内与跨机任务怎么分开，接着看 [第 3.5 节的 `AlltoAll`](#mixed-node-p2p-copy-engine)和[第 3.6 节的 `Scatter`](#scatter-two-level-copy-path)。
 
 <a id="figure-api-to-device-copy"></a>
 
-![总图。逐行标出调用方与被调用方、函数返回到谁、复制参数交给谁，以及 rank 1 到 rank 3 的显存写入。](ce-diagrams/00-api-to-device-copy.svg)
+![方式 1 的调用细图：ncclAlltoAll() 进入 ncclCeAlltoAll()，由 ncclCeLaunchBatchOps() 在本算例逐笔提交复制，把 rank 1 的用户数据写进 rank 3 的用户接收槽。](ce-diagrams/00-api-to-device-copy.svg)
 
-**总图算例。** 四卡、每个进程管理一个 rank，用户窗口已完成注册。首次使用复制引擎，阻塞式组提交、没有显式外层组、单用户 stream、没有 CUDA 图捕获。假设 `CUDART_VERSION=12060`、`driverVersion=12080`，便可沿同一条分支读到 `cudaMemcpyAsync()`。整张图只跟踪 rank 1 发给 rank 3 的 `[130, 131]`，共 8 字节。[打开总图原图](ce-diagrams/00-api-to-device-copy.svg)
+**首图 · 方式 1 的逐笔复制算例。** 同一 NVLink 域四卡、每个进程管理一个 rank、双缓冲区已注册为对称窗口，且设为 `NCCL_CTA_POLICY_ZERO`。示例使用阻塞式组提交、单用户 stream、无显式外层组、无 CUDA 图捕获。`CUDART_VERSION=12060`、`driverVersion=12080` 使这一次调用选逐笔 `cudaMemcpyAsync()`。编译所用 CUDA 运行时和驱动均至少为 12.8 且没有图捕获时，可走 `cudaMemcpyBatchAsync()`。两种接口如何选择见[图 5](#figure-cuda-copy-api)。[打开首图原图](ce-diagrams/00-api-to-device-copy.svg)
 
 **每行从左往右，从上往下读执行顺序。** 蓝色「调用」行左边是调用方，右边是被调用函数。「回调」行也表示一次函数调用，途径是任务中的 `job->func(job)`。灰色虚线「返回」表示恢复右侧调用方的执行，橙色虚线「传参」用于指针和值的传递，绿色「写入 8 B」表示 GPU 显存之间的实际搬运。
 
@@ -102,11 +115,7 @@ comm->symmetricSupport = comm->isAllCudaP2p
 
 **图 7 · 从公开接口追到实际搬运。** 左侧蓝色是方式 1，右侧绿色是方式 2、灰色是方式 3，橙色是同一次跨机调用内的网络发送。各条分支都标出了选择条件。图中箭头表示函数调用或阶段交接，框内顺序对应源码发起调用的顺序。[打开图 7 原图](ce-diagrams/07-ce-path-selection.svg)
 
-| 实现 | 跨 GPU 的数据由谁搬 | 这一层需要什么 |
-| --- | --- | --- |
-| **方式 1 · 集合通信的复制引擎** | CUDA 复制把用户发送缓冲区的数据写到对端用户接收窗口。`plan->isCeColl` 进入 `ncclLaunchCeColl()`，该计划用流内存操作做通信同步。 | 集合操作、驱动、通信器、对称窗口、零线程块策略同时满足第 3.2 节。点对点协议选择和 `NCCL_P2P_USE_CUDA_MEMCPY` 无需参与这次判断。 |
-| **方式 2 · GPU 点对点传输的复制引擎** | 发送内核先写发送 GPU 的协议槽，CPU 代理提交这两个协议槽之间的 CUDA 复制，接收内核再读入用户接收缓冲区。 | 先有一笔点对点发送。连接实际启用写模式复制，消息使用 `NCCL_PROTO_SIMPLE`。它可以是跨机集合通信里的同机子任务。开关和协议条件见第 3.5 节。 |
-| **方式 3 · 常规 GPU 点对点传输** | GPU 收发内核的读写指令搬运跨 GPU 的数据。 | 已成功建成 GPU 点对点连接。默认开关为 `0` 时选这套实现。开关为 `1` 但本笔选了低延迟协议时，该笔数据也由设备内核推进。 |
+两种复制入口的提交函数、缓冲区和同步方式见[文档开头的对照表](#ce-two-copy-entrypoints)。下面按图 7 查阅对应章节。
 
 | 图 7 中的路径 | 对应章节 |
 | --- | --- |
