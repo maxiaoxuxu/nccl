@@ -515,6 +515,20 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 2. `ncclProxySaveOp()` 对 `ring->next` 调用 `SaveProxy(..., proxySend, ..., 0, ...)`，从这个发送连接取回调。建连选了 `p2pTransport` 且开启复制时，`p2pSendConnect()` 把该连接的 `proxyProgress` 绑定到 `p2pSendProxyProgress()`。 [建立环形连接](../../src/transport/generic.cc#L18-L25) · [查连接回调](../../src/proxy.cc#L565-L602) · [绑定回调](../../src/transport/p2p.cc#L504-L520) · [安装复制回调](../../src/transport/p2p.cc#L1134-L1144)
 3. `p2pSendProxyProgress()` 检查 `args->protocol` 和当前槽的就绪进度，随后在 `ceDevBuff` 和 `recvFifo` 之间提交 `cudaMemcpyAsync()`。假设两机各两卡，一个通道的环是 `0 → 1 → 2 → 3 → 0`，rank 0、1 同机且 2、3 同机，那么合格的 `0 → 1`、`2 → 3` 可用方式 2，`1 → 2`、`3 → 0` 的跨机发送仍经网络后端。 [代理的协议与槽条件](../../src/transport/p2p.cc#L750-L798) · [网络代理](../../src/transport/net.cc#L1313-L1323)
 
+<a id="p2p-ce-reducecopy-collectives"></a>
+
+##### 其他集合内核也会用 reduceCopy() 吗
+
+**会。这里看的是走协议槽、实际进入 `genericOp()` 搬运分支的 Simple 内核。** `reduceCopy()` 是 GPU 内核内的通用设备函数，处理这一步的源指针、目标指针和运算。不同集合使用不同的设备原语，原语再调用 `genericOp()`，后者按本步的收发角色和用户缓冲区配置 `srcs[]`、`dsts[]`，然后交给 `reduceCopy()`。复制引擎只接手已写入发送槽的字节。 [设备原语封装](../../src/device/prims_simple.h#L857-L937) · [用源、目的指针调用设备复制](../../src/device/prims_simple.h#L266-L285) · [跨卡复制提交](../../src/transport/p2p.cc#L773-L792)
+
+| 本节所举的常规 Simple 实现 | GPU 内核调用的原语 | 此处的 `reduceCopy()` 做什么 |
+| --- | --- | --- |
+| `AlltoAll`、`Gather`、`Scatter` 拆出的发送与接收 | `directSend()`、`directRecv()` | 单源、单目的。发送时把应用数据写入本卡发送槽；接收时把接收槽读入用户缓冲区。 |
+| 环形 `AllGather`、环形 `Broadcast` | 例如 `directRecvCopyDirectSend()` | 转发时可以从一个接收槽读数据，同时写本卡结果和下一跳的发送槽。下一跳若符合方式 2，复制引擎再跨卡搬这个发送槽。 |
+| 环形 `AllReduce`、`ReduceScatter`、`Reduce` | 例如 `directRecvReduceDirectSend()`、`recvReduceSend()`、`recvReduceCopy()` | 归约步骤会读取接收的数据和本卡输入，用 `applyReduce()` 合并后再存储。存入发送槽的中间结果可交给复制引擎继续传，最后只写回本卡结果的步骤没有这笔跨卡复制。 |
+
+[逐对端 Simple 收发](../../src/device/sendrecv.h#L15-L46) · [AllGather 的转发](../../src/device/all_gather.h#L48-L70) · [Broadcast 的转发](../../src/device/broadcast.h#L42-L52) · [AllReduce 环形归约与转发](../../src/device/all_reduce.h#L49-L73) · [ReduceScatter 环形归约](../../src/device/reduce_scatter.h#L37-L53) · [Reduce 环形归约](../../src/device/reduce.h#L39-L51) · [设备函数执行归约](../../src/device/common_kernel.h#L100-L124)
+
 ### 3.2 建连与排程 · 两组地址分别怎么进 GPU 内核
 
 | 传入 GPU 的信息 | 主机端怎样填值 | GPU 端从哪里取 |
@@ -629,7 +643,7 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 
 <a id="p2p-ce-why-staging"></a>
 
-### 3.5 为什么经过中转槽
+### 3.5 方式 2 卸载了什么，为什么经过中转槽
 
 **方式 2 的发送代理按连接的协议槽推进。** 建连时接收方把自己的**协议缓冲区**映射给发送方，代理保存的是 `recvFifo`。这时它有两个可以长期复用的设备地址 `ceDevBuff`、`recvFifo`。以后每次调用，应用的 `sendbuff`、`recvbuff` 可以变化，新地址由各自 rank 的 `ncclDevWorkP2p` 交给 GPU 内核。跨卡代理在这个分支用的是**连接基址 + 槽偏移**和 `connFifo[buffSlot].size`。替换其中一个指针不能把现有分支变成直接复制，因为接收内核仍在等对应协议槽就绪，然后从槽读数据并归还 `head`。 [代理结构体中的固定地址](../../src/transport/p2p.cc#L51-L67) · [连接交换接收协议地址](../../src/transport/p2p.cc#L485-L512) · [每次调用的应用地址](../../src/enqueue.cc#L916-L935) · [代理只按槽搬运](../../src/transport/p2p.cc#L773-L792) · [接收线程等待与选槽](../../src/device/prims_simple.h#L109-L163)
 
@@ -641,7 +655,11 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 
 [方式 1 的地址映射](../../src/dev_runtime.cc#L1024-L1044) · [方式 1 的就绪、提交与完成](../../src/ce_coll.cc#L434-L470) · [方式 2 的共享进度指针](../../src/transport/p2p.cc#L504-L512) · [方式 2 的接收连接](../../src/transport/p2p.cc#L529-L557)
 
-**从搬运步骤看，满足方式 1 条件时，直接复制可以省掉两段本卡的 GPU 读写及相应收发内核。** 要让拆开后的点对点任务也用这种直接复制，需要另行建立对端应用区的映射，并让代理拿到每笔有效的应用地址，把就绪、完成和缓冲区寿命与两端用户流衔接起来。方式 2 的 2.28.9 实现则复用现有协议槽和进度握手，只替换了跨 GPU 的搬运部分。即使关闭方式 2 的复制开关，某些已注册的点对点连接仍可以由 **GPU 内核**直接访问对端应用区，`DirectRead`、`DirectWrite` 是另一条设备端地址选择。两机靠 InfiniBand 或 RoCE 时，方式 1 的整个集合准入失败，但方式 2 仍可替代机内合格发送的跨卡搬运。源码可以确认额外的搬运步骤，端到端的延迟与吞吐还要结合消息大小和硬件情况测量。 [点对点注册与地址选择](../../src/enqueue.cc#L872-L888) · [设备直接访问及协议槽分支](../../src/device/prims_simple.h#L141-L158) · [集合准入条件](../../src/enqueue.cc#L2573-L2589)
+**相对方式 3，方式 2 的好处是把发送 SM 发起的跨卡显存写交给复制引擎。** 发送线程只写本卡，CPU 代理用自己的 CUDA 流搬就绪的槽。源码允许多个已提交的槽在途，只要还有未提交步骤且 `sub->transmitted < sub->done + NCCL_STEPS`。因此，可以在复制引擎搬前一槽时，由 GPU 内核准备后一槽。代价是发送卡多了写入 `ceDevBuff` 和随后从该区读出的本地数据流量，加上代理提交与事件交接。源码确认了跨卡写的执行者和可流水的条件，实际 SM 占用时间、延迟和吞吐仍需测量。 [同一连接的两种地址配置](../../src/transport/p2p.cc#L485-L520) · [在途槽、提交及完成](../../src/transport/p2p.cc#L762-L798)
+
+**如果这笔传输能像方式 1 那样直接搬应用缓冲区，就可以省掉中转。** 关键是两条路径的执行计划不同。方式 1 在整个集合层统一准备对称窗口地址和流同步，因此可以直接提交应用地址。方式 2 在一条已有的收发连接上推进：代理拿到的是固定协议槽的地址，发送内核按步骤发布槽，接收内核会按照接收进度从协议槽读出数据。要加入点对点的直接复制，需要让代理拿到本次的可访问对端应用地址，同时用新的完成顺序衔接两端用户流和缓冲区寿命。对环形 `AllReduce` 等操作，即使将某一跳替换成直接复制，归约和逐轮转发仍由集合算法执行。 [集合级复制条件](../../src/enqueue.cc#L2573-L2589) · [方式 1 的地址和同步](../../src/ce_coll.cc#L434-L470) · [方式 2 的协议槽和控制指针](../../src/transport/p2p.cc#L504-L512) · [环形归约步骤](../../src/device/all_reduce.h#L49-L73)
+
+这个区别在两机四卡算例中尤其明显。对机内合格的发送，方式 2 可以替换跨 GPU 的一跳；同一次集合调用中的跨机发送仍按网络连接推进。某些已注册的点对点连接也可用 GPU 内核的 `DirectRead`、`DirectWrite` 访问对端应用区，那条设备端分支的搬运者仍是 GPU 内核。 [两机四卡算例](#mixed-node-p2p-copy-engine) · [点对点注册与地址选择](../../src/enqueue.cc#L872-L888) · [设备直接访问与协议槽分支](../../src/device/prims_simple.h#L141-L158)
 
 ### 3.6 怎样核对这笔发送是否提交了复制
 
