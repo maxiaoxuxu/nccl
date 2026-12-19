@@ -1,22 +1,72 @@
-# NCCL 2.28.9 源码精读 02 · taskAppend() 怎样把一次通信变成待执行任务
+# NCCL 2.28.9 源码精读 02 · 从 Task 到执行计划，读懂 taskAppend()
 
-本文以 [v2.28.9-1](https://github.com/maxiaoxuxu/nccl/tree/v2.28.9-1) 为准，已将本文引用的本分支 23 个源码文件逐一与该标签比对，内容一致。旧版采用 [maxiaoxuxu/nccl2.12.12.1 的 2.12.12-1 原始提交](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/04832308d0885226169b9376c1ba4f17b0cb6484/makefiles/version.mk)。下文比较这两个快照，不推定 `taskAppend` 首次出现的版本。源码中的首字母是小写 `t`。
+本文以 [v2.28.9-1](https://github.com/maxiaoxuxu/nccl/tree/v2.28.9-1) 为准，已将本文引用的本分支 27 个源码文件逐一与该标签比对，内容一致。旧版采用 [maxiaoxuxu/nccl2.12.12.1 的 2.12.12-1 原始提交](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/04832308d0885226169b9376c1ba4f17b0cb6484/makefiles/version.mk)。下文比较这两个快照，不推定 `taskAppend` 首次出现的版本。源码中的首字母是小写 `t`。
 
-**先看一个现象。** 4 个 rank 调用一次 `ncclAlltoAll()`。暂停在 rank 1 的 `taskAppend()` 刚返回的位置，可能看到 4 个发送任务和 4 个接收任务，也可能只看到一个复制引擎集合任务。两者传输的数据相同。差别在于前者在入队时已按对端拆开，后者把计算各对端地址的工作留给了 `ncclCeAlltoAll()`。
+**Task（任务）是 NCCL 在主机内存中保存的一项待调度的通信工作。** 例如 rank 1 要把某段显存中的 4096 字节发给 rank 2，任务会记住方向、对端、地址和长度。在显式组内，即使发送接口已经返回，NCCL 仍能在组结束时找到这笔请求。应用数据留在原缓冲区，何时开始读写由后续提交到 CUDA 流的工作决定。
 
-**抓住一条主线。** 公开接口在主机栈上构造 `ncclInfo`。`taskAppend()` 读取本次参数，把之后仍要用的地址、数量和操作信息写进当前通信器的 `comm->planner`。最外层组结束时，NCCL 根据组内任务生成执行计划，再向 CUDA 流提交。普通多 rank 路径在追加时只记录应用缓冲区地址，不复制其中的数据。单 rank 集合有单独的执行捷径。
+同一次公开调用能生成多少 Task，要看操作和实现路径。4 个 rank 执行一次 `ncclAlltoAll()`，普通路径在**每个 rank** 产生 4 发、4 收。满足集合复制引擎条件时，每个 rank 只追加一个集合任务，稍后才计算 4 个目标地址。两种路径的数据范围相同。
 
 | 想看什么 | 直接阅读 |
 | --- | --- |
+| 为什么需要 Task，Info、Planner、Plan、Work 和 ProxyOp 如何分工 | [先读懂 Task](#task) |
+| 谁分配任务内存，哪些地址指向显存 | [结构体与内存](#planner) |
+| 一笔 256 KiB 的 AllReduce 怎样分给 4 个通道 | [从 Task 推到 GPU 线程块](#worked) |
 | 旧版的哪个函数承担了这部分工作 | [1. 旧版对照](#old) |
 | 谁调用谁、为什么没有显式分组也会走组结束 | [2. 接口和组深度](#entry) |
 | 每种操作生成几个任务 | [3. 入口判断与任务数量](#dispatch) |
-| 任务内存、队列和用户流归谁管 | [4. 公共准备](#planner) |
+| 同一个组怎样追加多笔任务、登记多条流 | [4. 组成员和流](#join) |
 | AllReduce 的字节数、排序、算法和协议何时确定 | [5. 集合任务](#coll) |
 | AlltoAll 的地址、收发轮次和通道掩码怎样计算 | [6. 点对点任务](#p2p) |
 | 为什么两个计数都是 0 仍会启动 | [7. 复制引擎集合任务](#ce) |
 | 谁读队列、生成设备工作、启动代理、释放任务 | [8. 从组结束到提交](#launch) |
 | 如何检查推导 | [9. 混合组、断点和验证](#verify) |
+
+<a id="task"></a>
+## 先读懂 Task 的作用
+
+### 为什么要把接口参数保存成 Task
+
+假设通信器有 4 个 rank。所有 rank 按相同顺序调用下面的两个集合接口，rank 1 再给 rank 2 发一段数据，rank 2 做匹配接收。各缓冲区互相独立，使用普通未注册窗口的路径。示例只保留通信逻辑。
+
+```cpp
+ncclGroupStart();
+ncclAllReduce(arIn, arOut, 65536, ncclFloat32, ncclSum, comm, stream);
+ncclAllGather(agIn, agOut, 1024, ncclFloat32, comm, stream);
+if (rank == 1) ncclSend(tx, 1024, ncclFloat32, 2, comm, stream);
+if (rank == 2) ncclRecv(rx, 1024, ncclFloat32, 1, comm, stream);
+ncclGroupEnd();
+```
+
+在 rank 1 的 `ncclGroupEnd()` 前停住。前面三个通信函数已经返回，三个局部变量 `ncclInfo info` 的生命周期都已结束。此时仍能在同一个 `comm->planner` 中找到三项工作。
+
+| rank 1 的调用 | 当前留下的任务 | 在哪里找到它 | 还有什么要等到组尾决定 |
+| --- | --- | --- | --- |
+| `ncclAllReduce` | 一个 `ncclTaskColl`，从 `arIn` 读 65536 个浮点数，求和后写 `arOut` | `collSorter`，初始流量权重 512 KiB | 算法、协议、通道、线程数 |
+| `ncclAllGather` | 一个 `ncclTaskColl`，本地贡献 4096 字节，`agOut` 容纳 4 份 | `collSorter`，初始流量权重 16 KiB | 与哪些任务一起选型、如何分配通道 |
+| `ncclSend` | 一个 `ncclTaskP2p`，从 `tx` 向 rank 2 发 4096 字节 | `peers[2].sendQueue` | 取哪个调度轮次的队首、使用多少通道和哪种协议 |
+
+因此 rank 1 的 `nTasksColl = 2`、`nTasksP2pSend = 1`、`nTasksP2pRecv = 0`。rank 2 有两个集合任务和一笔接收，接收节点位于 `peers[1].recvQueue`。rank 0、3 只有两个集合任务。**同一个组中各 rank 的收发任务数可以不同**，这也解释了后面[先排集合、再排收发](#launch)的顺序。
+
+这样保存请求有三项直接用途。
+
+1. **保留调用信息。** [公开接口](../../src/collectives.cc#L80-L117) 把栈上 `&info` 传给 NCCL。[集合追加](../../src/enqueue.cc#L2468-L2491) 和 [点对点追加](../../src/enqueue.cc#L2395-L2413) 分别复制后续需要的字段。应用仍需让发送和接收空间在操作完成前保持有效。
+2. **让调度器看到整个组。** 普通集合可以把相同操作、归约类型、数据类型且大小相近的任务放在一起估算，点对点则保留同一对端同一方向的先后次序。上面的 AllReduce 和 AllGather 函数不同，因此各自选型。
+3. **把多项工作编入计划。** [计划生成循环](../../src/enqueue.cc#L1417-L1489) 按可用空间和调度约束组合任务。兼容的工作有机会共用一次内核启动。组很大时也可以生成多个计划，不能从调用次数直接推断内核次数。
+
+### Info、Task、Planner、Plan、Work 和 ProxyOp 各管什么
+
+以普通多 rank 内核路径为例。表中每一行都给出源码对象和可以检查的字段。`ncclKernelPlanner` 是通信器一直持有的管理结构，追加任务时就已经存在。
+
+| 名称与源码 | 用一句话说明作用 | 可以在调试器里看什么 |
+| --- | --- | --- |
+| [Info · ncclInfo](../../src/include/info.h#L15-L31) | 公开接口这一次收到了什么参数 | `info.coll`、`info.count`、`info.stream` |
+| [Task · ncclTaskColl / ncclTaskP2p](../../src/include/comm.h#L191-L250) | 当前 rank 还要完成哪一笔通信，输入输出在哪里 | 集合看 `t->sendbuff / recvbuff`，点对点看 `p2p->buff / root / bytes` |
+| [Planner · ncclKernelPlanner](../../src/include/comm.h#L368-L429) | 这次组内有哪些待办任务、用户流以及已经生成的计划 | `collSorter`、`peers`、`streams`、`planQueue` |
+| [Plan · ncclKernelPlan](../../src/include/comm.h#L252-L286) | 本次提交使用什么内核或复制参数，需要哪些通道和工作 | `kernelFn`、`channelMask`、`threadPerBlock`、`workQueue`、`ceCollArgs` |
+| [Work · ncclDevWorkColl](../../src/include/device.h#L277-L306) 或 [ncclDevWorkP2p](../../src/include/device.h#L234-L251) | GPU 内核应对哪些地址和范围做什么 | 集合看 `channelLo / channelHi / cbd`，点对点看 `sendAddr / recvAddr` 和两个方向的通道数 |
+| [ProxyOp · ncclProxyOp](../../src/include/proxy.h#L55-L100) | 需要主机代理时，代理按哪个连接、通道和步数推进 | `channelId`、`opCount`、`nsteps`、`chunkSize`、`sliceSize` |
+
+**这些结构体不会彼此整块转换。** 例如同一个普通集合任务进入计划后，其主机节点仍挂在 `plan->collTaskQueue`，另有一份设备描述挂在 `plan->workQueue`。某条连接需要代理时还会产生代理描述。第 8 节追踪三者各自的使用和回收。对于集合复制引擎，计划保存 `ceCollArgs`，详见[第 7 节](#ce)。
 
 <a id="old"></a>
 ## 1. 2.12.12 已经会保存任务，2.28.9 统一了入口和规划方式
@@ -42,21 +92,16 @@
 
 ### 2.1 先区分直接函数调用和返回后的下一步
 
-图中实线表示函数调用或条件分支，虚线表示前一个调用返回后，调用者执行下一步。以默认阻塞通信器、普通多 rank 操作为例。
+以下按同一线程的执行顺序阅读。示例使用阻塞通信器和普通多 rank 操作。看第二列就能区分嵌套调用与返回后的下一步。
 
-```mermaid
-flowchart TD
-  A["ncclAllReduce 或 ncclAlltoAll"] --> B["ncclEnqueueCheck 读取 ncclInfo"]
-  B --> C["ncclGroupStartInternal 增加组深度"]
-  C -.-> D["检查通信器就绪状态和参数"]
-  D -.-> E["taskAppend 分类并追加任务"]
-  E -.-> F["回到 ncclEnqueueCheck 的 exit 路径"]
-  F --> G["ncclGroupEndInternal 减少组深度"]
-  G --> H{"深度为零且有工作并通过错误检查？"}
-  H -->|是| I["groupLaunch 准备并提交"]
-  H -->|仍在外层组内| J["返回调用方，保留已追加的任务"]
-  H -->|空组或出错| K["无工作则返回，出错则清理"]
-```
+| 时刻 | 当前执行的函数 | 调用或返回动作 | 这一步结束后 |
+| --- | --- | --- | --- |
+| ① | `ncclAllReduce` 等公开接口 | 构造 `info`，调用 `ncclEnqueueCheck(&info)` | 进入统一检查入口 |
+| ② | `ncclEnqueueCheck` | 调用 `ncclGroupStartInternal()`，接着检查通信器和参数 | 组深度加一，参数合法才能继续 |
+| ③ | `ncclEnqueueCheck` | 调用 `taskAppend()` | 按操作选择下文三种追加函数之一，或走提前返回路径 |
+| ④ | `taskAppend` 返回 | 控制权回到 `ncclEnqueueCheck` 的 `exit` 路径 | 恢复设备、记录错误 |
+| ⑤ | `ncclEnqueueCheck` | 调用 `ncclGroupEndInternal()` | 深度减一。仍有外层组时返回，保留已追加的任务 |
+| ⑥ | `ncclGroupEndInternal` | 最外层且有工作、无错误时调用 `groupLaunch()` | 空组直接返回，错误走清理路径 |
 
 [公开接口](../../src/collectives.cc#L80-L216) → [ncclEnqueueCheck](../../src/enqueue.cc#L2620-L2663) → [taskAppend](../../src/enqueue.cc#L2548-L2618)。返回后由 [ncclGroupEndInternal](../../src/group.cc#L646-L746) 判断是否启动。`taskAppend()` 本身没有调用 `groupLaunch()`。
 
@@ -108,35 +153,17 @@ return ncclEnqueueCheck(&info);
 
 ### 3.1 看源码时先固定判断顺序
 
-以下图示为 [src/enqueue.cc 第 2548–2618 行](../../src/enqueue.cc#L2548-L2618) 的控制流。每条分支都在当前 rank 本地执行。
+从 [taskAppend()](../../src/enqueue.cc#L2548-L2618) 第一行开始按序判断。入口保存 `collAPI = info->coll`。下表中“结束”表示本次 `taskAppend()` 不再检查后面的条件。
 
-```mermaid
-flowchart TD
-  A["保存原始操作 collAPI"] --> B{"直接 Send 或 Recv？"}
-  B -->|是| P["p2pTaskAppend 按对端和方向入队"]
-  B -->|否| C{"count 为零？"}
-  C -->|是| Z["成功返回，不建集合任务"]
-  C -->|否| D["检查浮点 8 位归约能力，转换归约操作"]
-  D -->|失败| X["返回错误"]
-  D -->|成功| E{"只有一个 rank？"}
-  E -->|是| F["ncclLaunchOneRank 处理本地操作"]
-  E -->|否| G["查两个窗口和复制引擎支持列表"]
-  G --> H{"全部复制引擎条件成立？"}
-  H -->|是| I["ceCollTaskAppend 追加一个集合复制任务"]
-  H -->|否| J{"AlltoAll、Gather 或 Scatter？"}
-  J -->|是| K["按操作和根角色展开收发"]
-  K --> P
-  J -->|否| L["collTaskAppend 追加一个集合任务"]
-```
-
-| 源码位置 | 判断及原因 |
-| --- | --- |
-| [2549–2555](../../src/enqueue.cc#L2549-L2555) | 先存 `collAPI = info->coll`。直接 Send/Recv 先分流，故 `count == 0` 只丢弃空集合。零字节收发仍是需要匹配的任务 |
-| [2557–2562](../../src/enqueue.cc#L2557-L2562) | `ncclFloat8e4m3 / ncclFloat8e5m2` 且 `minCompCap < 90` 时，AllGather、Broadcast、AlltoAll、Scatter、Gather 可继续，归约类返回 `ncclInvalidArgument` |
-| [2564–2567](../../src/enqueue.cc#L2564-L2567) | `hostToDevRedOp()` 在当前调用时取得归约操作状态。用户在外层组结束前可能销毁操作句柄 |
-| [2569–2571](../../src/enqueue.cc#L2569-L2571) | 单 rank 集合直接调用 `ncclLaunchOneRank()`，跳过后续三个追加函数 |
-| [2573–2582](../../src/enqueue.cc#L2573-L2582) | 多 rank 非空集合先查窗口并判断整次集合能否走复制引擎 |
-| [2583–2612](../../src/enqueue.cc#L2583-L2612) | 条件未通过，三个指定集合展开为收发，其余集合进入排序器 |
+| 顺序和源码 | 当前检查 | 命中时的动作 | 未命中 |
+| --- | --- | --- | --- |
+| [①](../../src/enqueue.cc#L2549-L2553) | 直接 Send 或 Recv | `p2pTaskAppend()` 追加 1 笔后结束，零字节收发也保留 | ② |
+| [②](../../src/enqueue.cc#L2554-L2555) | 集合 `count == 0` | 成功返回，不创建任务 | ③ |
+| [③](../../src/enqueue.cc#L2557-L2562) | `ncclFloat8e4m3 / ncclFloat8e5m2`、`minCompCap < 90`，且需要归约 | 返回 `ncclInvalidArgument` | ④。AllGather、Broadcast、AlltoAll、Scatter、Gather 都可继续 |
+| [④](../../src/enqueue.cc#L2564-L2567) | `hostToDevRedOp()` 转换失败 | 返回错误 | 保存 `opDev`，继续 ⑤ |
+| [⑤](../../src/enqueue.cc#L2569-L2571) | `comm->nRanks == 1` | `ncclLaunchOneRank()` 处理并结束 | ⑥ |
+| [⑥](../../src/enqueue.cc#L2573-L2582) | 查询两个窗口，检查[集合复制引擎的全部条件](#ce) | `ceCollTaskAppend()` 追加 1 个集合复制任务后结束 | ⑦ |
+| [⑦](../../src/enqueue.cc#L2583-L2612) | AlltoAll、Gather、Scatter 之一 | 依各 rank 的角色调用一次或多次 `p2pTaskAppend()` | `collTaskAppend()` 追加 1 个普通集合任务 |
 
 ### 3.2 一次公开调用到底会产生多少个任务
 
@@ -172,18 +199,69 @@ flowchart TD
 <a id="planner"></a>
 ## 4. 三个追加函数共用的通信器、内存和流
 
-### 4.1 先看对象归属，再看入队
+### 4.1 两种通信 Task 的结构体和实际存储位置
 
-| 对象 | 谁创建或持有 | 解决的问题 |
+[`src/include/comm.h`](../../src/include/comm.h#L191-L250) 中有两种主要的通信任务节点。以下按源码顺序节选，保留字段类型和位域。完整定义还包含窗口、注册信息、性能分析字段等。省略部分后不能用下面的片段测量完整结构体大小。
+
+```cpp
+struct ncclTaskColl {
+  struct ncclTaskColl* next;
+  ncclFunc_t func;
+  void const* sendbuff;
+  void* recvbuff;
+  size_t count;
+  int root;
+  ncclDataType_t datatype;
+  ncclRedOp_t opHost;
+  struct ncclDevRedOpFull opDev;
+  int chunkSteps, sliceSteps;
+  size_t trafficBytes;
+  int32_t nMaxChannels:8;
+  int32_t nWarps:8;
+  int32_t algorithm:8, protocol:8;
+  // 省略标志位、函数编号、注册和性能分析等字段
+  uint8_t nChannels;
+};
+
+struct ncclTaskP2p {
+  struct ncclTaskP2p* next;
+  ncclFunc_t func;
+  ncclFunc_t collAPI;
+  void* buff;
+  size_t count;
+  ncclDataType_t datatype;
+  int root;
+  size_t bytes;
+  // 省略部分性能分析字段
+  uint8_t nChannels;
+};
+```
+
+| 关注点 | `ncclTaskColl` 集合任务 | `ncclTaskP2p` 单向收发任务 |
 | --- | --- | --- |
-| `ncclInfo` | 公开接口的栈变量 | 描述本次调用。接口返回后不能继续引用它 |
-| `ncclKernelPlanner` | [ncclComm::planner](../../src/include/comm.h#L603-L618) | 保存该通信器当前组的任务、流列表、中间工作和计划 |
-| `ncclTaskColl / ncclTaskP2p` | 通信器的两类对象池 | 使任务描述跨越公开接口返回点。保存用户地址和元数据 |
-| `ncclKernelPlan` | `ncclLaunchPrepare()` 从计划池取出 | 组织一次提交所需的内核或复制参数、通道、设备工作、代理队列及清理信息 |
-| `ncclDevWorkColl / ncclDevWorkP2p` | 准备及调度期间生成 | 提供设备内核所需的地址、分片、协议等信息 |
-| `ncclProxyOp` | 调度阶段按连接需要准备 | 描述主机代理要推进的工作。有些连接无需代理 |
+| 操作类型 | `func` 保留集合名称 | `func` 为 Send 或 Recv，`collAPI` 保留原始调用 |
+| 地址 | 描述输入、输出两端的 `sendbuff / recvbuff` | 每项只有一个方向，一个 `buff` 足够 |
+| `root` | 有根集合的根 rank | 这一笔收发的对端 rank |
+| 字节相关字段 | `trafficBytes` 是调度权重，可能随协议调整 | `bytes` 为此次单向收发的有效字节数 |
+| 调度结果 | 普通集合在组尾补齐 `algorithm / protocol / nMaxChannels / nWarps` | 两个方向的协议及分段信息在 [addP2pToPlan()](../../src/enqueue.cc#L906-L935) 写入 `ncclDevWorkP2p` |
+| 链表节点 | `next` 在排序、分组、计划等阶段被重用 | `next` 先连接同一 peer 同一方向的任务，之后可移到计划队列 |
 
-[planner 的队列定义](../../src/include/comm.h#L368-L423) 和 [plan 的队列定义](../../src/include/comm.h#L252-L286) 都有 `collTaskQueue`。前者是待调度的集合任务，后者保存已编入特定计划的任务。调试时要看清指针前缀。
+因此 `collTaskAppend()` 和 `ceCollTaskAppend()` 共用一种节点，靠进入的队列区分路径。`ncclCeInitTask` 是单独的初始化作业，不能把它当作第三种数据收发任务。
+
+**源码怎样证明 Task 存在主机内存中？** 以下从通信器一直追到实际的内存分配函数。
+
+| 顺序 | 源码 | 分配或复用的内容 |
+| --- | --- | --- |
+| 1 | [初始化通信器](../../src/init.cc#L1992-L1996) 调用 [ncclCallocDebug()](../../src/include/alloc.h#L131-L147) | `malloc` 分配并清零主机上的 `ncclComm`，其中内嵌 [planner 和对象池](../../src/include/comm.h#L603-L618) |
+| 2 | [集合追加](../../src/enqueue.cc#L2468-L2474)、[点对点追加](../../src/enqueue.cc#L2395-L2402)、[复制引擎追加](../../src/enqueue.cc#L2514-L2524) | 从相应的 `memPool_ncclTaskColl` 或 `memPool_ncclTaskP2p` 获取节点，后备空间来自 `comm->memPermanent` |
+| 3 | [ncclMemoryPoolAlloc<T>()](../../src/include/utils.h#L296-L323) | 有空闲节点就摘下池头。否则按 `max(sizeof(Cell), sizeof(T))` 和相应对齐申请空间，返回前清零 `sizeof(T)` 字节 |
+| 4 | [ncclMemoryStack::allocate()](../../src/include/utils.h#L239-L249) | 现有内存块够用就对齐并移动 `bumper`，空间不足进入 `allocateSpilled()` |
+| 5 | [allocateSpilled()](../../src/misc/utils.cc#L197-L267) | 可以复用已有空块，需要新空间时调用主机 `malloc()`。内存块可供多个对象共享 |
+| 6 | [ncclMemoryPoolFree()](../../src/include/utils.h#L325-L332) 与 [通信器清理](../../src/init.cc#L316-L317) | 节点归还空闲链表后可再次使用。销毁内存栈时，[ncclMemoryStackDestruct()](../../src/misc/utils.cc#L274-L292) 才释放后备内存块 |
+
+以 GPU 显存中的 256 KiB 输入为例，主机变量 `t` 指向任务对象，`t->sendbuff` 里存的是 GPU 缓冲区地址，`t->count` 为 65536。把输入扩大至 1 MiB，只需改变元素数和相关调度字段，单个 `ncclTaskColl` 结构体大小保持不变。协议缓冲区、注册资源和设备工作另有自己的分配过程。
+
+<a id="join"></a>
 
 ### 4.2 第一次加入组，为什么要先保留 peers
 
@@ -193,7 +271,7 @@ flowchart TD
 4. 同组同类型后续追加跳过这段初始化。否则第二笔调用会抹掉第一笔任务。直接 Send/Recv 也加入 `Collective` 这张组列表，具体任务仍进各 peer 的收发队列。
 5. [ncclGroupCommLeave()](../../src/include/group.h#L134-L138) 恢复哨兵值，弹出临时内存作用域。任务本身有独立的对象池回收路径。
 
-[对象池分配实现](../../src/include/utils.h#L309-L331) 先从空闲链表取对象，池空才向后备内存栈申请空间，然后清零对象。两个追加函数实际传入 `&comm->memPermanent` 作为后备，`memScoped` 则用于流节点、工作节点、复制计划参数等临时对象。**例如追加 256 KiB 的 AllReduce，池中取出的是一个固定结构大小的任务对象。应用早已分配的 256 KiB 仍由原指针指向。**
+[planner](../../src/include/comm.h#L368-L429) 和 [plan](../../src/include/comm.h#L252-L286) 都有 `collTaskQueue`。前者保存待调度的普通集合任务，后者保留已编入特定计划的节点。组内流节点、工作节点和集合复制参数等临时对象使用 `memScoped`，离组时统一弹栈。普通任务节点则可一直保留到计划回收。
 
 ### 4.3 一组中每笔操作的 stream 保存到哪里
 
@@ -258,29 +336,57 @@ bin = 80 - u32fpEncode(sizeKiB, 2);
 
 ### 5.4 为何要等到组结束再选算法
 
-[`ncclPrepareTasks()`](../../src/enqueue.cc#L348-L438) 可以同时看到多次调用。下图的箭头表示任务流向。
+[`ncclPrepareTasks()`](../../src/enqueue.cc#L348-L438) 可以同时看到多次调用。下面用队列变化追踪一个节点。第一步取走整个排序链表，后面的步骤根据每项任务的条件分流。
 
-```mermaid
-flowchart TD
-  A["collSorter 暂存集合任务"] --> B["ncclTaskCollSorterDequeueAll 取链表并重置排序器"]
-  B --> C{"支持对称内存且该任务符合对称内核条件？"}
-  C -->|是| D["选对称内核，进入 collSymTaskQueue"]
-  C -->|否| E["按 func、opDev.op、datatype 分组"]
-  E --> F["组内按相近大小构造临时 agg"]
-  F --> G["getAlgoInfo 选算法、协议和资源上限"]
-  G --> H["将结果写回每个原任务，按约束分桶"]
-  H --> I["合并到 planner.collTaskQueue"]
-```
+| 顺序 | 当前节点在哪里 | 函数做了什么 | 下一站 |
+| --- | --- | --- | --- |
+| ① | `planner->collSorter` | `ncclTaskCollSorterDequeueAll()` 取出按大小档位降序的链表，重置排序器 | 支持对称内存时先走 ②，否则走 ③ |
+| ② | 对称内核候选链表 | [ncclMakeSymmetricTaskList()](../../src/scheduler/symmetric_sched.cc#L12-L107) 检查两个窗口、对称标志及 `ncclSymkAvailable()` | 命中时 `nTasksColl--`，由 `ncclSymkPickKernel()` 选择 GPU 内核，进入 `collSymTaskQueue`。剩余任务继续 ③ |
+| ③ | 普通集合链表 | 用 `func / opDev.op / datatype` 三个字段分类，同类头插，小档转到前面 | `tasksByFnOpTy[index]` |
+| ④ | 同类任务链表 | 复制第一项到临时 `agg`，按大小条件累加后续任务的 `count / trafficBytes` | `getAlgoInfo(comm, &agg, ...)` |
+| ⑤ | 临时 `agg` 和原始任务 | 代价表、调优插件和 `topoGetAlgoInfo()` 确定配置，`ncclDevFuncId()` 给出函数编号。把结果写回本批每个原任务 | `collBins[isCollnet][isNvls]` |
+| ⑥ | 四个调度桶 | 按集合网络和 NVLink SHARP 卸载约束依次转移链表 | `planner->collTaskQueue`，等待注册和生成设备工作 |
 
-1. 如果 `comm->symmetricSupport` 为真，先调用 [ncclMakeSymmetricTaskList()](../../src/scheduler/symmetric_sched.cc#L12-L107)。它另查两个窗口、对称标志和 `ncclSymkAvailable()`。选中的任务使 `nTasksColl--`，由 `ncclSymkPickKernel()` 确定内核，进入 `collSymTaskQueue`。这条路径仍运行 GPU 内核。
-2. 剩余任务按 `(func, opDev.op, datatype)` 分类。索引为 `(func × ncclNumDevRedOps + opDev.op) × ncclNumTypes + datatype`。取出的链表大档在前，同类任务头插后小档在前。
-3. 临时对象 `agg = *aggBeg` 累加相邻同类任务的 `count` 和 `trafficBytes`，精确条件为 `aggEnd->trafficBytes < 4 * aggBeg->trafficBytes`。比较基准始终是本批第一项，等于四倍就停止。
-4. `getAlgoInfo()` 初始化并更新算法和协议的代价表，按需调用调优插件，再通过 `topoGetAlgoInfo()` 等逻辑决定配置。`ncclDevFuncId()` 生成函数索引。把 `algorithm / protocol / nMaxChannels / nWarps / devFuncId` 写回原任务。
-5. 按 `isCollnet` 和 `isNvls` 进入 `collBins[2][2]`，依次合到 `planner->collTaskQueue`。这两个维度反映集合网络与 NVLink SHARP 卸载相关的调度约束。
+第 ③ 步的索引为 `(func × ncclNumDevRedOps + opDev.op) × ncclNumTypes + datatype`。第 ④ 步的条件是 `aggEnd->trafficBytes < 4 * aggBeg->trafficBytes`，始终与本批第一项比较，等于四倍就停止。
 
 **组内实例。** 三笔同类型求和 AllReduce 的输入依次为 256、512、1024 KiB。初始估算流量为 512、1024、2048 KiB。前两项合在一起选型，第三项正好等于 `4 × 512 KiB`，另起一批。第一批 `agg.count = 65536 + 131072 = 196608`，用于选型的输入为 768 KiB。最终仍有三个任务、三对独立地址。临时聚合没有拼接应用缓冲区。
 
-### 5.5 chunk、slice 和代理步数在哪一步出现
+<a id="worked"></a>
+### 5.5 把 256 KiB AllReduce 从 Task 追到 4 个 GPU 线程块
+
+回到第 5.1 节。现在只提交这一笔普通 AllReduce，让它单独占用一个计划。沿着同一笔任务的时间顺序，区分**接口给出的值、选型时算出的值、计划调度时分配的值**。
+
+**本例假设**有 4 个 rank，`comm->nChannels = 4`，代价表选中环形算法 `NCCL_ALGO_RING` 和 `NCCL_PROTO_SIMPLE`，该组合的初始 `maxThreads = 256`、`threadThreshold = 64`，无插件覆盖，也没有专用对称内核和注册特例。rank 数和通道数恰好都为 4，两者独立。实际配置由[线程数初始化](../../src/graph/tuning.cc#L230-L235)、[协议阈值初始化](../../src/graph/tuning.cc#L541-L562)和[阈值定义](../../src/include/comm.h#L40-L43)等共同决定。仅凭 256 KiB 这一项输入无法断言最终算法。
+
+| 暂停位置 | 刚刚算出或写入的值 | 为什么 |
+| --- | --- | --- |
+| [① collTaskAppend()](../../src/enqueue.cc#L2468-L2491) | `count = 65536`，`trafficBytes = 524288` | 一笔 256 KiB 输入，AllReduce 排序系数为 2。还没有选型 |
+| [② getAlgoInfo()](../../src/enqueue.cc#L1918-L1949) | 单笔 `agg` 的 `nBytes = 262144` | 选型按最大收发元素数乘元素大小，未使用 512 KiB 排序权重 |
+| [③ topoGetAlgoInfo()](../../src/enqueue.cc#L1822-L1844) | 本例选中 Ring、Simple | 在有效候选中找估算时间最小的组合 |
+| [④ 通道和线程调整](../../src/enqueue.cc#L1865-L1910) | `nMaxChannels = 4`，`nWarps = 9` | `4 × 256 × 64 = 65536`，小于 `262144`，缩减条件未命中。Ring + Simple 额外加 32 个同步线程，`(256 + 32) / 32 = 9` |
+| [⑤ ncclPrepareTasks()](../../src/enqueue.cc#L414-L425) | 把 `agg.algorithm / protocol / nMaxChannels / nWarps / devFuncId` 写回原节点 | 选型用的是临时副本，后续调度使用原节点 |
+| [⑥ ncclTasksRegAndEnqueue()](../../src/enqueue.cc#L301-L336) | `devWork.sendbuff = S`、`recvbuff = R`、`nWarps = 9` | 生成设备工作描述，之后再补通道区间和分片 |
+| [⑦ scheduleCollTasksToPlan()](../../src/enqueue.cc#L598-L649) | `task->nChannels = 4`，`channelLo = 0`，`channelHi = 3` | 根据这批计划的负载和可用通道实际分配，详见下表 |
+| [⑧ 写入计划](../../src/enqueue.cc#L731-L736) 和 [启动内核](../../src/enqueue.cc#L1565-L1579) | `channelMask = 0xF`，`grid.x = 4`，`block.x = 288` | 该计划只有这一项，掩码有四位置位，线程块大小为 `9 × 32` |
+
+**怎样算出每个通道处理 64 KiB？** [计划估算](../../src/enqueue.cc#L519-L566) 用 512 KiB 的权重除以 4，得到每通道 128 KiB 的目标流量。再看[具体切分](../../src/enqueue.cc#L598-L649)。
+
+1. `MinTrafficPerChannel = 16 KiB`，`trafficPerByte = 2`。每个调度单元 `cellSize` 为 `16 KiB ÷ 2 = 8 KiB`，已满足 16 字节对齐，包含 2048 个浮点数。
+2. `cells = 256 KiB ÷ 8 KiB = 32`。每个单元的权重 `trafficPerCell = 8 KiB × 2 = 16 KiB`，所以 `cellsPerChannel = 128 KiB ÷ 16 KiB = 8`。
+3. 首通道拿 8 个单元，剩下 24 个单元恰好够 3 个完整通道。源码把最后一个完整通道记作尾通道，留下 2 个中间通道。因此 `countLo = countMid = countHi = 8 × 2048 = 16384`。`countMid` 表示**每个**中间通道的元素数。
+
+| 通道 | [ncclCollCbdPart()](../../src/include/device.h#L316-L342) 取得的元素范围，右端不含 | 相对 S 和 R 的字节偏移 | 负责的数据量 |
+| --- | --- | ---: | ---: |
+| 0，首通道 | `[0, 16384)` | 0 | 64 KiB |
+| 1，中间通道 | `[16384, 32768)` | 65536 | 64 KiB |
+| 2，中间通道 | `[32768, 49152)` | 131072 | 64 KiB |
+| 3，尾通道 | `[49152, 65536)` | 196608 | 64 KiB |
+
+核对总量，`countLo + 2 × countMid + countHi = 65536` 个元素。**本例的 1 个主机 Task 对应 1 份集合工作描述，4 个通道根据同一份描述分别取得自己的范围。** 这里的 64 KiB 是各通道负责的应用数据范围，不能据此确定每笔链路传输的大小。
+
+若同一个计划里还有其他任务，[计划的 threadPerBlock](../../src/enqueue.cc#L731-L736) 要综合各项线程需求，并满足[最小线程块限制](../../src/enqueue.cc#L182-L193)。同时编入点对点任务时还会[提高线程块大小](../../src/enqueue.cc#L1043-L1049)。设备端 [RunWorkBatch::run()](../../src/device/common.h#L283-L295) 对每项集合工作计算 `subtn = work->nWarps × WARP_SIZE`，只有 `tid < subtn` 的线程执行这一项。由此可以分别判断“整个线程块启动多少线程”和“其中多少线程参与这项集合工作”。
+
+### 5.6 chunk、slice 和代理步数在哪一步出现
 
 在 [scheduleCollTasksToPlan()](../../src/enqueue.cc#L519-L558) 中，常规路径按计划空间和各类通道上限估计可容纳的任务，计算首、中、尾通道分到的 `countLo / countMid / countHi`，再按需要调用 [calcCollChunking()](../../src/enqueue.cc#L1979-L2028)。`nMaxChannels` 是上限，`task->nChannels` 才是该任务实际分配的通道数。
 
@@ -340,13 +446,14 @@ p2pTaskAppend(comm, info, info->coll, collAPI,
 | 2 | `S_1 + 8192` | `R_1 + 8192` | 3 / 3 |
 | 3 | `S_1 + 12288` | `R_1 + 12288` | 4 / 4 |
 
-**发送按目标编号取段，接收按来源编号落段。** 例如 rank 1 发给 rank 2 的数据取自 `S_1 + 8192`。在 rank 2，来源为 1，接收地址是 `R_2 + 4096`。同一行的 `R_1 + 8192` 存的是反方向 rank 2 发给 rank 1 的数据。
+**发送按目标编号取段，接收按来源编号落段。** 把 rank 1 和 rank 2 的对应收发放在同一行，就能直接核对两端偏移。表中地址均为各自进程看到的本地应用地址。
 
-```mermaid
-flowchart TD
-  A["rank 1 发送槽 2，偏移 8192"] -->|"向 rank 2 发送 4096 字节"| B["rank 2 接收槽 1，偏移 4096"]
-  C["rank 2 发送槽 1，偏移 4096"] -->|"向 rank 1 发送 4096 字节"| D["rank 1 接收槽 2，偏移 8192"]
-```
+| 数据方向 | 发送端队列与源地址 | 接收端队列与目标地址 | 两端长度 |
+| --- | --- | --- | ---: |
+| rank 1 发给 rank 2 | rank 1 的 `peers[2].sendQueue`，`S_1 + 8192` | rank 2 的 `peers[1].recvQueue`，`R_2 + 4096` | 4096 字节 |
+| rank 2 发给 rank 1 | rank 2 的 `peers[1].sendQueue`，`S_2 + 4096` | rank 1 的 `peers[2].recvQueue`，`R_1 + 8192` | 4096 字节 |
+
+用任意源 rank `i` 和目标 rank `j` 代入，发送端选择 `S_i + j × B`，接收端选择 `R_j + i × B`。所以 rank 1 上 `S_1 + 8192` 和 `R_1 + 8192` 属于相反方向的两笔传输。
 
 ### 6.3 入队顺序与调度轮次为什么不同
 
@@ -373,17 +480,18 @@ flowchart TD
 4. 首次遇到时设置 `hasSeen = 1`、`p2pOnly = 1`，执行 `connectSend[2] |= 1UL << channelId`。两位合起来为 `(1 << 2) | (1 << 3) = 12`，十六进制 `0xC`。从 peer 2 接收在第 3 轮，故 `connectRecv[2] = 0x9`。自身的两个掩码保持为 0。
 5. [ncclGroupCommPreconnect()](../../src/include/group.h#L126-L132) 将本通信器加入当前线程的待预连接列表。即便标记了多个通道，也只挂入一次。
 
-```mermaid
-flowchart TD
-  A["p2pTaskAppend 写连接掩码"] --> B["ncclGroupCommPreconnect 登记通信器"]
-  B -.-> C["最外层组结束，groupLaunch 构造预连接作业"]
-  C --> D["asyncJobLaunch 执行作业"]
-  D --> E["ncclP2PPreconnectFunc 选择设备"]
-  E --> F["ncclTransportP2pSetup 读取掩码，连接槽为 1"]
-  F --> G["selectTransport 按通道、方向和对端选择传输"]
-```
+**标记完成后，实际建连由组尾作业推进。** 下面将设置回调和执行回调分开，便于从函数指针追到真正的调用者。
 
-见 [组尾创建作业](../../src/group.cc#L509-L537)、[预连接回调](../../src/group.cc#L135-L141)、[读取掩码和选择传输](../../src/transport.cc#L117-L173) 与 [清除掩码](../../src/transport.cc#L285-L295)。有些连接在[初始化时](../../src/init.cc#L1320-L1345)已做预连接。调试掩码应停在组尾处理之前。
+| 阶段 | 谁执行 | 产生什么结果 |
+| --- | --- | --- |
+| 登记 | `p2pTaskAppend()` 调用 [ncclGroupCommPreconnect()](../../src/include/group.h#L126-L132) | 通信器挂入 `ncclGroupCommPreconnectHead`，保留待连接掩码 |
+| 创建作业 | [groupLaunch()](../../src/group.cc#L509-L537) | 建立 `ncclPreconnectJob`，设置 `job->base.func = ncclP2PPreconnectFunc`，此时仅保存函数指针 |
+| 调用回调 | [asyncJobLaunch()](../../src/group.cc#L399-L415) 经 [ncclAsyncJobMain()](../../src/group.cc#L67-L78) | 执行 `job->func(job)`，进入预连接回调 |
+| 建连 | [ncclP2PPreconnectFunc()](../../src/group.cc#L135-L141) | 设置 CUDA 设备，调用 `ncclTransportP2pSetup(comm, NULL, 1)` |
+| 选择传输 | [ncclTransportP2pSetup()](../../src/transport.cc#L117-L173) | 读取掩码，接收调用 `selectTransport<0>`，发送调用 `selectTransport<1>`，连接槽均为 1 |
+| 收尾 | [连接完成后清除掩码](../../src/transport.cc#L285-L295) | 调试时若等到组结束才看掩码，可能已清零 |
+
+部分连接在[初始化阶段](../../src/init.cc#L1320-L1345)已经做过预连接。观察首次标记时应在 `p2pTaskAppend()` 中暂停。
 
 `ncclTaskP2p` 描述点对点通信语义。实际连接可经 GPU 直接访问、共享内存或网络。是否经远程直接内存访问网络，要看 [selectTransport()](../../src/transport.cc#L14-L37) 及网络后端。任务数、通道掩码置位数都不能直接当作网卡队列对或内存注册数量。
 
@@ -484,28 +592,20 @@ flowchart TD
 
 ### 8.2 先匹配任务和工作，再组合计划
 
-```mermaid
-flowchart TD
-  A["ncclLaunchPrepare 反复取待办任务"] --> B{"collCeTaskQueue 非空？"}
-  B -->|是| C["复制一个任务的参数，生成一个复制计划"]
-  B -->|否| D{"collSymTaskQueue 非空？"}
-  D -->|是| E["ncclSymmetricTaskScheduler 组织对称内核计划"]
-  D -->|否| F["有普通集合时先调用 scheduleCollTasksToPlan"]
-  F --> G{"普通集合已取完且还有收发？"}
-  G -->|是| H["scheduleP2pTasksToPlan 按轮次取队首"]
-  G -->|否| I["finishPlan 整理内核参数和批次"]
-  H --> I
-  E --> I
-  I -->|有工作| J["加入 planQueue"]
-  C --> J
-  J --> K{"仍有待办任务？"}
-  K -->|有| A
-  K -->|无| L["返回 doLaunches 逐计划提交"]
-```
+[`ncclTasksRegAndEnqueue()`](../../src/enqueue.cc#L285-L343) 按顺序读取 `planner->collTaskQueue`，为每个节点准备对应的设备工作。普通集合按需调用 `ncclRegisterCollBuffers()`，填写 `sendbuff / recvbuff / root / nWarps / redOpArg` 等字段，封装为 `ncclDevWorkColl` 或带注册信息的 `ncclDevWorkCollReg`。NVLink SHARP 相关算法的工作节点已在 [ncclPrepareTasks() 后半段](../../src/enqueue.cc#L440-L505) 创建，此处从 `tmpCollWorkQueue` 取出。最终每个普通任务在 `collWorkQueue` 都有对应工作节点。
 
-[`ncclTasksRegAndEnqueue()`](../../src/enqueue.cc#L285-L343) 读 `collTaskQueue`，并不负责把所有任务再次放入 `planner`。普通集合按需调用 `ncclRegisterCollBuffers()`，填写 `sendbuff / recvbuff / root / nWarps / redOpArg` 等字段，封装为 `ncclDevWorkColl` 或带注册信息的 `ncclDevWorkCollReg`。NVLink SHARP 相关算法的工作节点已在 [ncclPrepareTasks() 后半段](../../src/enqueue.cc#L440-L505) 创建，此处从 `tmpCollWorkQueue` 取出。最终每个普通任务在 `collWorkQueue` 都有对应工作节点。
+接着看 [ncclLaunchPrepare() 每一轮怎样选择任务](../../src/enqueue.cc#L1424-L1489)。下表中的条件按顺序检查。前两类各用专门的计划，只有后两类可以在同一轮共享常规计划。
 
-进入 [ncclLaunchPrepare()](../../src/enqueue.cc#L1417-L1491) 后按上图优先级构造计划。普通集合与收发可以共用一个计划，但要先取完普通集合。源码说明，不同 rank 的收发量可能不同，先放收发会让各 rank 在不同位置用完计划空间，进而使集合通道分配出现分歧。
+| 检查顺序 | 何时执行 | 本轮从哪里取任务 | 本轮生成什么 |
+| --- | --- | --- | --- |
+| ① 集合复制引擎 | `collCeTaskQueue` 非空 | 取队首一个集合任务 | 设置 `isCeColl`，填写 `ceCollArgs`，直接将计划入队，跳过本轮其余类别 |
+| ② 专用对称内核 | ① 未命中，`collSymTaskQueue` 非空 | `ncclSymmetricTaskScheduler()` 取符合条件的一批 | 设置 `isSymColl` 并构造专用内核参数。本轮不处理普通集合或收发 |
+| ③ 普通集合 | 前两项均未命中且 `nTasksColl != 0` | `scheduleCollTasksToPlan()` 同时取集合任务和对应工作 | 填写通道、分片和工作批次。若仍有普通集合，下一轮继续 |
+| ④ 点对点收发 | 在普通计划内检查 `nTasksColl == 0 && nTasksP2p != 0` | `scheduleP2pTasksToPlan()` 按轮次查看收发队首 | 可以独立成计划，也可以利用普通集合调度后剩余的计划空间 |
+
+非复制计划会调用 `finishPlan()`，其中对称计划直接返回。`plan->workBytes != 0` 时才把这类计划放入 `planner->planQueue`。四类待办全部取完后，`ncclLaunchPrepare()` 设置 `unlaunchedPlansHead`，完成流依赖准备并返回。接下来由 `doLaunches()` 逐个提交。
+
+进入 [ncclLaunchPrepare()](../../src/enqueue.cc#L1417-L1491) 后按表中优先级构造计划。普通集合与收发可以共用一个计划，但要先取完普通集合。源码说明，不同 rank 的收发量可能不同，先放收发会让各 rank 在不同位置用完计划空间，进而使集合通道分配出现分歧。
 
 [`testBudget()`](../../src/enqueue.cc#L275-L283) 检查两种容纳方式。一种是批次和工作描述都能放入内核参数，另一种是批次能放入参数且工作描述能放入外部存储。普通非持久计划的外部预算为 `workFifoBytes / 2`。这里的预算只计算**描述符大小**，用户张量占用的显存另算。空间不足就结束本计划，下一轮接着取。
 
@@ -513,7 +613,7 @@ flowchart TD
 
 ### 8.3 从 plan 到设备端，GPU 最终读到什么
 
-[`finishPlan()`](../../src/enqueue.cc#L182-L257) 为普通计划安排每个通道的工作批次，尽量把工作描述放进内核参数，必要时用先进先出工作缓冲区或图捕获用的持久存储。最后设置 `planner->unlaunchedPlansHead` 指向计划链表头。
+[`finishPlan()`](../../src/enqueue.cc#L182-L257) 为普通计划安排每个通道的工作批次，尽量把工作描述放进内核参数，必要时用先进先出工作缓冲区或图捕获用的持久存储。计划链表的首指针由外层 `ncclLaunchPrepare()` 设置。
 
 [`doLaunches()`](../../src/group.cc#L259-L321) 才是下面几次调用的共同调用者。
 
@@ -530,6 +630,8 @@ flowchart TD
 | 集合复制引擎 | [主机分派](../../src/ce_coll.cc#L589-L609) | 使用 `ceCollArgs` 提交复制与同步，不经过上面两类常规设备工作 |
 
 ### 8.4 主机代理在哪一步参与
+
+**为什么设备工作已生成，主机任务还要保留？** 在普通集合的[逐通道循环](../../src/enqueue.cc#L688-L707)里，NCCL 将 `proxyOp->task.coll = task`。对应的[点对点路径](../../src/enqueue.cc#L938-L955)将 `op->task.p2p = p2pTasks[dir]`。[ncclProxyOp::task](../../src/include/proxy.h#L89-L100) 是一个联合体，用于指回这笔工作的主机任务。[uploadProxyOps()](../../src/enqueue.cc#L1273-L1295) 仍会通过该指针读取性能分析掩码和事件句柄。这是计划保留原始任务的一个具体用途。
 
 普通调度时 [addProxyOpIfNeeded()](../../src/enqueue.cc#L99-L108) 用 `ncclProxySaveOp(comm, op, &needed)` 询问是否需要代理。[SaveProxy()](../../src/proxy.cc#L565-L590) 检查连接的 `proxyProgress`，需要时才把描述保存到临时通道代理队列。`finishPlan()` 再合入 `plan->proxyOpQueue`。性能分析插件也可产生额外代理操作。
 
@@ -607,10 +709,12 @@ ncclGroupEnd();
 | 4 种受支持操作连续走复制引擎 | 两个普通计数均为 0，初始化作业只有 1 个。模拟驱动值降为 12040 后，AlltoAll 按收发展开 |
 | 空集合、零字节发送、单 rank 集合、低于 90 的 8 位浮点归约 | 分别观察到无任务、保留收发任务、命中本地调用、参数错误 |
 | 添加两条未捕获流，再引入捕获状态冲突的流 | 前两条被登记，冲突返回 `ncclInvalidUsage` |
-| 本节混合追加顺序 | 两个计数依次为 `(1,0) → (1,8) → (2,8)`，排序桶号 48、68，取链后排序器清空 |
+| 开头的 AllReduce、AllGather 和配对收发 | 逐个模拟 4 个 rank，每个 rank 有 2 个集合任务。rank 1 另有 4096 字节发送，rank 2 另有 4096 字节接收 |
+| 第 9.1 节混合追加顺序 | 两个计数依次为 `(1,0) → (1,8) → (2,8)`，排序桶号 48、68，取链后排序器清空 |
 | 16 节点共 128 rank 的普通 AlltoAll | 模拟一个 rank 得到 128 发、128 收 |
 
-以上测试止于主机任务追加和排序器取链。组尾选型、注册、设备工作数量和分片案例依据对应源码与所列假设推导。未运行真实多卡通信，未测量硬件链路、内核数量或性能。
+另对[第 5.5 节](#worked)做了独立的主机侧算式核验。固定 Ring、Simple、4 个可用通道、256 个初始线程和阈值 64，提取 `topoGetAlgoInfo()` 的资源调整片段、`scheduleCollTasksToPlan()` 的通道分配片段和 `ncclCollCbdPart()`，在简化数据结构上用 C++17 编译运行。断言确认 `nWarps = 9`、`threadPerBlock = 288`、`channelMask = 0xF`、共 32 个调度单元、每通道 8 个单元，四段元素范围首尾相接。
+
+这项核验从已给定的算法和协议开始。完整代价表选型、注册、组尾调度和设备执行按源码推导。未运行真实多卡通信，未测量硬件链路、实际启动次数或性能。
 
 **读完后可以用三个问题定位代码。** 想知道一笔调用拆成什么，先看 `taskAppend()`。想知道普通集合为什么选了某个算法，跟到 `ncclPrepareTasks()`。想知道实际提交多少计划、哪些通道参与以及 GPU 从哪里取数据，继续看 `ncclLaunchPrepare()`、`doLaunches()` 和设备端 `ncclKernelMain()`。
-
