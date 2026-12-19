@@ -6,6 +6,12 @@
 
 同一次公开调用能生成多少 Task，要看操作和实现路径。4 个 rank 执行一次 `ncclAlltoAll()`，普通路径在**每个 rank** 产生 4 发、4 收。满足集合复制引擎条件时，每个 rank 只追加一个集合任务，稍后才计算 4 个目标地址。两种路径的数据范围相同。
 
+<a id="task-fig-1"></a>
+
+[![图 1　一次通信怎样从 Task 变成执行计划](task-diagrams/01-task-overview.svg)](task-diagrams/01-task-overview.svg)
+
+**图示导航**　[任务分流](#task-fig-2) · [集合排序](#task-fig-3) · [收发地址](#task-fig-4) · [预连接](#task-fig-5) · [计划生成](#task-fig-6)。点击任意图片可单独查看。
+
 | 想看什么 | 直接阅读 |
 | --- | --- |
 | 为什么需要 Task，Info、Planner、Plan、Work 和 ProxyOp 如何分工 | [先读懂 Task](#task) |
@@ -152,6 +158,10 @@ return ncclEnqueueCheck(&info);
 ## 3. taskAppend() 逐个分支判断
 
 ### 3.1 看源码时先固定判断顺序
+
+<a id="task-fig-2"></a>
+
+[![图 2　taskAppend() 如何决定任务类型](task-diagrams/02-task-routing.svg)](task-diagrams/02-task-routing.svg)
 
 从 [taskAppend()](../../src/enqueue.cc#L2548-L2618) 第一行开始按序判断。入口保存 `collAPI = info->coll`。下表中“结束”表示本次 `taskAppend()` 不再检查后面的条件。
 
@@ -336,6 +346,10 @@ bin = 80 - u32fpEncode(sizeKiB, 2);
 
 ### 5.4 为何要等到组结束再选算法
 
+<a id="task-fig-3"></a>
+
+[![图 3　普通集合任务怎样分组和选型](task-diagrams/03-coll-sorting.svg)](task-diagrams/03-coll-sorting.svg)
+
 [`ncclPrepareTasks()`](../../src/enqueue.cc#L348-L438) 可以同时看到多次调用。下面用队列变化追踪一个节点。第一步取走整个排序链表，后面的步骤根据每项任务的条件分流。
 
 | 顺序 | 当前节点在哪里 | 函数做了什么 | 下一站 |
@@ -446,6 +460,10 @@ p2pTaskAppend(comm, info, info->coll, collAPI,
 | 2 | `S_1 + 8192` | `R_1 + 8192` | 3 / 3 |
 | 3 | `S_1 + 12288` | `R_1 + 12288` | 4 / 4 |
 
+<a id="task-fig-4"></a>
+
+[![图 4　AlltoAll 收发地址按哪个 rank 计算](task-diagrams/04-alltoall-offsets.svg)](task-diagrams/04-alltoall-offsets.svg)
+
 **发送按目标编号取段，接收按来源编号落段。** 把 rank 1 和 rank 2 的对应收发放在同一行，就能直接核对两端偏移。表中地址均为各自进程看到的本地应用地址。
 
 | 数据方向 | 发送端队列与源地址 | 接收端队列与目标地址 | 两端长度 |
@@ -471,6 +489,10 @@ p2pTaskAppend(comm, info, info->coll, collAPI,
 这张表在两个时刻使用。**入队时**已知 peer 和方向，反查所属轮次，标记候选连接。**调度时**已知轮次，正查发送和接收的 peer，分别取两条队列的队首。两次使用同一张表，因而候选通道与实际调度能对应起来。
 
 ### 6.4 谁标记连接，谁真正建连
+
+<a id="task-fig-5"></a>
+
+[![图 5　从一笔发送任务到通道预连接](task-diagrams/05-p2p-preconnect.svg)](task-diagrams/05-p2p-preconnect.svg)
 
 [第 2415–2448 行](../../src/enqueue.cc#L2415-L2448) 只为非自身对端处理预连接。以 rank 1 向 peer 2 发送为例，假设之前未标记任何连接。
 
@@ -591,6 +613,10 @@ p2pTaskAppend(comm, info, info->coll, collAPI,
 - 开启时先创建作业，[ncclPrepareTasksAndCollPreconnectFunc()](../../src/group.cc#L189-L200) 里调用 `ncclPrepareTasks()`，并按条件调用 `ncclCollPreconnect()`。[asyncJobLaunch()](../../src/group.cc#L399-L428) 对单个作业可直接执行，多个作业才会创建相应线程。
 
 ### 8.2 先匹配任务和工作，再组合计划
+
+<a id="task-fig-6"></a>
+
+[![图 6　组尾如何把四类待办工作编入计划](task-diagrams/06-plan-scheduling.svg)](task-diagrams/06-plan-scheduling.svg)
 
 [`ncclTasksRegAndEnqueue()`](../../src/enqueue.cc#L285-L343) 按顺序读取 `planner->collTaskQueue`，为每个节点准备对应的设备工作。普通集合按需调用 `ncclRegisterCollBuffers()`，填写 `sendbuff / recvbuff / root / nWarps / redOpArg` 等字段，封装为 `ncclDevWorkColl` 或带注册信息的 `ncclDevWorkCollReg`。NVLink SHARP 相关算法的工作节点已在 [ncclPrepareTasks() 后半段](../../src/enqueue.cc#L440-L505) 创建，此处从 `tmpCollWorkQueue` 取出。最终每个普通任务在 `collWorkQueue` 都有对应工作节点。
 

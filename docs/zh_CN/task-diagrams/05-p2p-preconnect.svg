@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="991" viewBox="0 0 1200 991" role="img" aria-labelledby="title"><title id="title">从一笔发送任务到通道预连接</title>
+<rect x="1" y="1" width="1198" height="989" rx="18" fill="#FFFFFF" stroke="#D6E1EB" stroke-width="2"/>
+<rect x="32" y="25" width="105" height="51" rx="11" fill="#122C45" stroke="none" stroke-width="2"/>
+<text x="84" y="60" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF">图 05</text>
+<text x="160" y="63" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="34" font-weight="700" text-anchor="start" fill="#122C45">从一笔发送任务到通道预连接</text>
+<text x="1165" y="59" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="700" text-anchor="end" fill="#415E74">NCCL  2.28.9</text>
+<path d="M32 98 H1168" stroke="#D6E1EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<text x="600" y="143" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="400" text-anchor="middle" fill="#415E74">单节点 4 个 rank  ·  观察 rank 1 发给 rank 2  ·  4 个点对点通道，每对端候选 2 个</text>
+<rect x="32" y="176" width="543" height="88" rx="14" fill="#E8F8F4" stroke="#63B8AC" stroke-width="2"/>
+<text x="303.5" y="211" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#006E69">p2pTaskAppend()</text>
+<text x="303.5" y="245" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="400" text-anchor="middle" fill="#415E74">追加到 peers[2].sendQueue</text>
+<path d="M575 220 L614 220" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(625 220) rotate(0)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="625" y="176" width="543" height="88" rx="14" fill="#E8F8F4" stroke="#63B8AC" stroke-width="2"/>
+<text x="896.5" y="211" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#006E69">查 p2pSchedule 的发送方向</text>
+<text x="896.5" y="245" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="400" text-anchor="middle" fill="#415E74">sendRank = 2 对应 round = 1</text>
+<path d="M897 264 L897 293" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(897 304) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="625" y="304" width="543" height="94" rx="14" fill="#E8F8F4" stroke="#63B8AC" stroke-width="2"/>
+<text x="896.5" y="342" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#006E69">反转轮次的低两位，base = 2</text>
+<text x="896.5" y="376" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">(base + part) &amp; 3 得到通道 2、3</text>
+<path d="M625 351 L586 351" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(575 351) rotate(180)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="32" y="304" width="543" height="94" rx="14" fill="#E8F8F4" stroke="#63B8AC" stroke-width="2"/>
+<text x="303.5" y="342" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#006E69">设置 connectSend[2] 的对应位</text>
+<text x="303.5" y="376" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">(1 &lt;&lt; 2) | (1 &lt;&lt; 3) = 12 = 0xC</text>
+<path d="M304 398 L304 432" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(304 443) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="32" y="443" width="543" height="89" rx="14" fill="#E8F8F4" stroke="#63B8AC" stroke-width="2"/>
+<text x="303.5" y="478.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#006E69">ncclGroupCommPreconnect()</text>
+<text x="303.5" y="512.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">将通信器挂入本线程待预连接列表</text>
+<path d="M575 488 L614 488" stroke="#175897" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none" stroke-dasharray="8 8"/>
+<path transform="translate(625 488) rotate(0)" fill="#175897" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="625" y="443" width="543" height="89" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="896.5" y="478.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">最外层组结束，groupLaunch()</text>
+<text x="896.5" y="512.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">创建 ncclPreconnectJob，设置回调</text>
+<path d="M897 532 L897 565" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(897 576) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="625" y="576" width="543" height="94" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="896.5" y="614" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#175897">asyncJobLaunch()</text>
+<text x="896.5" y="648" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="middle" fill="#415E74">由 ncclAsyncJobMain() 调用 job-&gt;func(job)</text>
+<path d="M625 623 L586 623" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(575 623) rotate(180)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="32" y="576" width="543" height="94" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="303.5" y="614" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">ncclP2PPreconnectFunc()</text>
+<text x="303.5" y="648" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">选择通信器对应的 CUDA 设备</text>
+<path d="M304 670 L304 701" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(304 712) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="32" y="712" width="543" height="95" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="303.5" y="750.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">ncclTransportP2pSetup()</text>
+<text x="303.5" y="784.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">读取连接掩码，使用连接槽 1</text>
+<path d="M575 759 L614 759" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(625 759) rotate(0)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="625" y="712" width="543" height="95" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="896.5" y="750.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">selectTransport&lt;1&gt;()</text>
+<text x="896.5" y="784.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">按通道和对端选择发送方向的传输实现</text>
+<text x="600" y="854" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">假设此前没有标记过这些连接。自身收发会跳过预连接，已见过的方向或连接也会去重。</text>
+<rect x="30" y="893" width="1140" height="58" rx="9" fill="#F0F4F8" stroke="none" stroke-width="2"/>
+<text x="600" y="931" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#122C45">绿色表示追加阶段登记需求，蓝色表示组尾处理。候选通道数量与最终使用量可能不同。</text>
+</svg>

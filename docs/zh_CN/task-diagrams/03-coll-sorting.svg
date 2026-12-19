@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1020" viewBox="0 0 1200 1020" role="img" aria-labelledby="title"><title id="title">普通集合任务怎样分组和选型</title>
+<rect x="1" y="1" width="1198" height="1018" rx="18" fill="#FFFFFF" stroke="#D6E1EB" stroke-width="2"/>
+<rect x="32" y="25" width="105" height="51" rx="11" fill="#122C45" stroke="none" stroke-width="2"/>
+<text x="84" y="60" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF">图 03</text>
+<text x="160" y="63" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="34" font-weight="700" text-anchor="start" fill="#122C45">普通集合任务怎样分组和选型</text>
+<text x="1165" y="59" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="700" text-anchor="end" fill="#415E74">NCCL  2.28.9</text>
+<path d="M32 98 H1168" stroke="#D6E1EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect x="120" y="127" width="960" height="90" rx="14" fill="#122C45" stroke="#122C45" stroke-width="2"/>
+<text x="600" y="163" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="28" font-weight="700" text-anchor="middle" fill="#FFFFFF">ncclPrepareTasks() 取出 collSorter 中的任务</text>
+<text x="600" y="197" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="400" text-anchor="middle" fill="#DBEAF6">ncclTaskCollSorterDequeueAll() 返回按大小分档的链表并重置排序器</text>
+<path d="M600 217 L600 240" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(600 251) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="120" y="251" width="960" height="80" rx="14" fill="#F4F7FA" stroke="#B7C9D8" stroke-width="2"/>
+<text x="600" y="282" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#122C45">窗口、对称标志和 ncclSymkAvailable() 都满足？</text>
+<text x="600" y="316" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">通信器支持对称内存时才做这一步</text>
+<path d="M600 331 V358.5 H236 H805" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M236 358.5 L236 375" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(236 386) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<path d="M805 358.5 L805 375" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(805 386) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<text x="274" y="380" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="700" text-anchor="middle" fill="#60419C">满足</text>
+<text x="896" y="380" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="700" text-anchor="middle" fill="#175897">剩余任务</text>
+<rect x="34" y="386" width="404" height="98" rx="14" fill="#F3F0FF" stroke="#B0A0E0" stroke-width="2"/>
+<text x="236" y="426" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#60419C">ncclSymkPickKernel()</text>
+<text x="236" y="460" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="400" text-anchor="middle" fill="#415E74">选择专用对称内核</text>
+<path d="M236 484 L236 523" stroke="#60419C" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(236 534) rotate(90)" fill="#60419C" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="34" y="534" width="404" height="96" rx="14" fill="#F3F0FF" stroke="#B0A0E0" stroke-width="2"/>
+<text x="236" y="573" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#60419C">collSymTaskQueue</text>
+<text x="236" y="607" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="400" text-anchor="middle" fill="#415E74">普通任务计数减一</text>
+<rect x="457" y="386" width="704" height="98" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="809" y="426" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">按 func、opDev.op、datatype 分类</text>
+<text x="809" y="460" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="400" text-anchor="middle" fill="#415E74">同类任务按大小档位从小到大排列</text>
+<path d="M809 484 L809 523" stroke="#175897" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(809 534) rotate(90)" fill="#175897" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="457" y="534" width="704" height="96" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="809" y="573" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">构造临时 agg，累加相近任务的数量和流量</text>
+<text x="809" y="607" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="400" text-anchor="middle" fill="#415E74">后续项的流量须小于本批第一项的 4 倍</text>
+<path d="M809 630 L809 663" stroke="#175897" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(809 674) rotate(90)" fill="#175897" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="457" y="674" width="704" height="96" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="809" y="713" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">getAlgoInfo() 选型后，逐项写回原任务</text>
+<text x="809" y="747" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">algorithm、protocol、nMaxChannels、nWarps</text>
+<path d="M809 770 L809 803" stroke="#175897" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(809 814) rotate(90)" fill="#175897" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="457" y="814" width="704" height="96" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="809" y="853" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">collBins 分桶后进入 collTaskQueue</text>
+<text x="809" y="887" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">随后按顺序为普通任务准备设备工作</text>
+<rect x="34" y="674" width="404" height="236" rx="14" fill="#F4F7FA" stroke="#B7C9D8" stroke-width="2"/>
+<text x="236" y="801.45" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="27" font-weight="700" text-anchor="middle" fill="#122C45"></text>
+<text x="236" y="720" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="24" font-weight="700" text-anchor="middle" fill="#122C45">同类任务的流量示例</text>
+<text x="236" y="766" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="24" font-weight="700" text-anchor="middle" fill="#175897">512 KiB 和 1024 KiB</text>
+<text x="236" y="798" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#122C45">可以合成一批选型</text>
+<text x="236" y="850" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#984309">2048 KiB 恰好是四倍</text>
+<text x="236" y="883" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#122C45">从这一项开始下一批</text>
+<rect x="30" y="940" width="1140" height="58" rx="9" fill="#F0F4F8" stroke="none" stroke-width="2"/>
+<text x="600" y="978" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#122C45">合并的是选型用的数量和流量。每笔任务的发送地址、接收地址仍各自保留。</text>
+</svg>

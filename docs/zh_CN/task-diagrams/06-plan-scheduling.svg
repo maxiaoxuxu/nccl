@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1024" viewBox="0 0 1200 1024" role="img" aria-labelledby="title"><title id="title">组尾如何把四类待办工作编入计划</title>
+<rect x="1" y="1" width="1198" height="1022" rx="18" fill="#FFFFFF" stroke="#D6E1EB" stroke-width="2"/>
+<rect x="32" y="25" width="105" height="51" rx="11" fill="#122C45" stroke="none" stroke-width="2"/>
+<text x="84" y="60" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#FFFFFF">图 06</text>
+<text x="160" y="63" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="34" font-weight="700" text-anchor="start" fill="#122C45">组尾如何把四类待办工作编入计划</text>
+<text x="1165" y="59" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="700" text-anchor="end" fill="#415E74">NCCL  2.28.9</text>
+<path d="M32 98 H1168" stroke="#D6E1EB" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<rect x="118" y="129" width="964" height="85" rx="14" fill="#122C45" stroke="#122C45" stroke-width="2"/>
+<text x="600" y="162.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="27" font-weight="700" text-anchor="middle" fill="#FFFFFF">doLaunches() 调用 ncclLaunchPrepare()</text>
+<text x="600" y="196.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="400" text-anchor="middle" fill="#DBEAF6">只要还有待办任务，就再取一个 ncclKernelPlan</text>
+<path d="M600 214 L600 241" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(600 252) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="118" y="252" width="964" height="70" rx="14" fill="#F4F7FA" stroke="#B7C9D8" stroke-width="2"/>
+<text x="600" y="296.1" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#122C45">本轮按优先级选择路径</text>
+<path d="M600 322 V352 H215 H985" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M215 352 L215 371" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(215 382) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<path d="M600 352 L600 371" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(600 382) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<path d="M985 352 L985 371" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(985 382) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="37" y="382" width="356" height="94" rx="14" fill="#FFF4E7" stroke="#E3AC6E" stroke-width="2"/>
+<text x="215" y="420" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#984309">① 集合复制引擎</text>
+<text x="215" y="454" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">collCeTaskQueue</text>
+<path d="M215 476 L215 504" stroke="#984309" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(215 515) rotate(90)" fill="#984309" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="37" y="515" width="356" height="94" rx="14" fill="#FFF4E7" stroke="#E3AC6E" stroke-width="2"/>
+<text x="215" y="553" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#984309">复制一个任务的参数</text>
+<text x="215" y="587" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="middle" fill="#415E74">plan-&gt;ceCollArgs</text>
+<path d="M215 609 L215 637" stroke="#984309" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(215 648) rotate(90)" fill="#984309" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="37" y="648" width="356" height="94" rx="14" fill="#FFF4E7" stroke="#E3AC6E" stroke-width="2"/>
+<text x="215" y="686" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#984309">isCeColl = true</text>
+<text x="215" y="720" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="middle" fill="#415E74">直接加入 planQueue</text>
+<rect x="422" y="382" width="356" height="94" rx="14" fill="#F3F0FF" stroke="#B0A0E0" stroke-width="2"/>
+<text x="600" y="420" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#60419C">② 专用对称内核</text>
+<text x="600" y="454" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">collSymTaskQueue</text>
+<path d="M600 476 L600 504" stroke="#60419C" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(600 515) rotate(90)" fill="#60419C" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="422" y="515" width="356" height="94" rx="14" fill="#F3F0FF" stroke="#B0A0E0" stroke-width="2"/>
+<text x="600" y="553" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#60419C">对称内核调度器</text>
+<text x="600" y="587" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="middle" fill="#415E74">选择内核并组织一批工作</text>
+<path d="M600 609 L600 637" stroke="#60419C" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(600 648) rotate(90)" fill="#60419C" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="422" y="648" width="356" height="94" rx="14" fill="#F3F0FF" stroke="#B0A0E0" stroke-width="2"/>
+<text x="600" y="686" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#60419C">isSymColl = true</text>
+<text x="600" y="720" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="middle" fill="#415E74">专用内核参数</text>
+<rect x="807" y="382" width="356" height="94" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="985" y="420" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">③ 普通集合与收发</text>
+<text x="985" y="454" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">前两类队列都为空</text>
+<path d="M985 476 L985 504" stroke="#175897" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(985 515) rotate(90)" fill="#175897" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="807" y="515" width="356" height="94" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="985" y="553" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">先取普通集合任务</text>
+<text x="985" y="587" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="middle" fill="#415E74">按预算安排通道和批次</text>
+<path d="M985 609 L985 637" stroke="#175897" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(985 648) rotate(90)" fill="#175897" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="807" y="648" width="356" height="94" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="985" y="686" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#175897">④ 再取点对点任务</text>
+<text x="985" y="720" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="21" font-weight="400" text-anchor="middle" fill="#415E74">普通集合取完后才可追加</text>
+<path d="M215 742 L215 797" stroke="#984309" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(215 808) rotate(90)" fill="#984309" d="M0 0 L-14 -7 L-14 7 Z"/>
+<path d="M600 742 V775" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M985 742 V775" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M600 775 H985" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path d="M790 775 L790 797" stroke="#58738A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+<path transform="translate(790 808) rotate(90)" fill="#58738A" d="M0 0 L-14 -7 L-14 7 Z"/>
+<rect x="37" y="808" width="356" height="91" rx="14" fill="#FFF4E7" stroke="#E3AC6E" stroke-width="2"/>
+<text x="215" y="844.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="25" font-weight="700" text-anchor="middle" fill="#984309">ncclLaunchCeColl()</text>
+<text x="215" y="878.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">提交集合复制与同步</text>
+<rect x="422" y="808" width="741" height="91" rx="14" fill="#EFF6FF" stroke="#8CB8DE" stroke-width="2"/>
+<text x="792.5" y="844.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="26" font-weight="700" text-anchor="middle" fill="#175897">ncclLaunchKernel()</text>
+<text x="792.5" y="878.5" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="22" font-weight="400" text-anchor="middle" fill="#415E74">有工作才入队，按计划提交对称或常规 GPU 内核</text>
+<rect x="30" y="937" width="1140" height="58" rx="9" fill="#F0F4F8" stroke="none" stroke-width="2"/>
+<text x="600" y="975" font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, WenQuanYi Micro Hei, Arial, sans-serif" font-size="23" font-weight="700" text-anchor="middle" fill="#122C45">先构造完计划队列，再返回 doLaunches() 逐个提交。多项工作可以共用一个计划。</text>
+</svg>
