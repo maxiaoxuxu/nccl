@@ -1,0 +1,4 @@
+# 自动生成的缓存（运行 _tools/extract_types.py 重新生成）
+_tools/.cache/
+__pycache__/
+*.pyc

@@ -1,0 +1,2709 @@
+[
+ {
+  "name": "CUDA_LAUNCH_BLOCKING",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/misc/cudawrap.cc:263"
+  ],
+  "other": true,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_ALGO",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/enqueue.cc:1851",
+   "src/enqueue.cc:1950",
+   "src/graph/tuning.cc:424"
+  ],
+  "other": false,
+  "module": "enqueue.cc"
+ },
+ {
+  "name": "NCCL_ALLOC_P2P_NET_LL_BUFFERS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "AllocP2pNetLLBuffers",
+  "sites": [
+   "src/init.cc:737"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_BUFFSIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "BuffSize",
+  "sites": [
+   "src/init.cc:700"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_CGA_CLUSTER_SIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "CGAClusterSize",
+  "sites": [
+   "src/init.cc:1413"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_CHECK_POINTERS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "CheckPointers",
+  "sites": [
+   "src/init.cc:55"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_CHUNK_SIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "ChunkSize",
+  "sites": [
+   "src/enqueue.cc:780"
+  ],
+  "other": false,
+  "module": "enqueue.cc"
+ },
+ {
+  "name": "NCCL_COLLNET_ENABLE",
+  "kinds": [
+   "GETENV",
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "CollnetEnable",
+  "sites": [
+   "src/init.cc:59",
+   "src/init.cc:1734"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_COLLNET_NODE_THRESHOLD",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "2",
+  "cname": "CollNetNodeThreshold",
+  "sites": [
+   "src/init.cc:735"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_COMM_BLOCKING",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "CommBlocking",
+  "sites": [
+   "src/init.cc:56"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_COMM_ID",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/bootstrap.cc:97",
+   "src/bootstrap.cc:417",
+   "src/init.cc:2017",
+   "src/misc/socket.cc:374"
+  ],
+  "other": false,
+  "module": "bootstrap.cc"
+ },
+ {
+  "name": "NCCL_COMM_SHRINK_SHARE_RESOURCES",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "CommShrinkShareResources",
+  "sites": [
+   "src/init.cc:1449"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_COMM_SPLIT_SHARE_RESOURCES",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "CommSplitShareResources",
+  "sites": [
+   "src/init.cc:1448"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_CONF_FILE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/misc/param.cc:56"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_CONNECT_ROUND_MAX_PEERS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "128",
+  "cname": "ConnectRoundMaxPeers",
+  "sites": [
+   "src/transport.cc:70"
+  ],
+  "other": false,
+  "module": "transport.cc"
+ },
+ {
+  "name": "NCCL_CREATE_THREAD_CONTEXT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "CreateThreadContext",
+  "sites": [
+   "src/proxy.cc:866"
+  ],
+  "other": false,
+  "module": "proxy.cc"
+ },
+ {
+  "name": "NCCL_CROSS_NIC",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "2",
+  "cname": "CrossNic",
+  "sites": [
+   "src/graph/search.cc:15"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_CTA_POLICY",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "CtaPolicy",
+  "sites": [
+   "src/init.cc:60"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_CUMEM_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "CuMemEnable",
+  "sites": [
+   "src/misc/cudawrap.cc:15"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_CUMEM_HOST_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "CuMemHostEnable",
+  "sites": [
+   "src/misc/cudawrap.cc:16"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_DEBUG",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-tuner/example/test/test_plugin.c:47"
+  ],
+  "other": false,
+  "module": "ext-tuner"
+ },
+ {
+  "name": "NCCL_DEBUG_FILE",
+  "kinds": [
+   "MENTION"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/debug.cc:224"
+  ],
+  "other": false,
+  "module": "debug.cc"
+ },
+ {
+  "name": "NCCL_DEBUG_SUBSYS",
+  "kinds": [
+   "MENTION"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/debug.cc:73"
+  ],
+  "other": false,
+  "module": "debug.cc"
+ },
+ {
+  "name": "NCCL_DEBUG_TIMESTAMP_FORMAT",
+  "kinds": [
+   "MENTION"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/debug.cc:171"
+  ],
+  "other": false,
+  "module": "debug.cc"
+ },
+ {
+  "name": "NCCL_DEBUG_TIMESTAMP_LEVELS",
+  "kinds": [
+   "MENTION"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/debug.cc:135"
+  ],
+  "other": false,
+  "module": "debug.cc"
+ },
+ {
+  "name": "NCCL_DMABUF_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "DmaBufEnable",
+  "sites": [
+   "src/init.cc:352"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_ENV_PLUGIN",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/plugin/env.cc:40"
+  ],
+  "other": false,
+  "module": "plugin"
+ },
+ {
+  "name": "NCCL_GDRCOPY_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "GdrCopyEnable",
+  "sites": [
+   "src/init.cc:69"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_GDRCOPY_FIFO_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "GdrCopyFifoEnable",
+  "sites": [
+   "src/init.cc:346"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_GDRCOPY_FLUSH_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "GdrCopyFlushEnable",
+  "sites": [
+   "src/transport/net.cc:330"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_GDRCOPY_SYNC_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "GdrCopySyncEnable",
+  "sites": [
+   "src/transport/net.cc:328"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_GDR_FLUSH_DISABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "IbGdrFlushDisable",
+  "sites": [
+   "src/transport/net_ib.cc:1659"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_GIN_COUNTER_POOL_SIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "64 << 10",
+  "cname": "GinCounterPoolSize",
+  "sites": [
+   "src/gin/gin_host.cc:18"
+  ],
+  "other": false,
+  "module": "gin"
+ },
+ {
+  "name": "NCCL_GIN_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "GinEnable",
+  "sites": [
+   "src/gin/gin_host.cc:15"
+  ],
+  "other": false,
+  "module": "gin"
+ },
+ {
+  "name": "NCCL_GIN_ERROR_QUERY_SEC",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "10",
+  "cname": "GinErrorQuerySec",
+  "sites": [
+   "src/transport/gdaki/gin_host_gdaki.cc:54"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_GIN_GDAKI_NIC_HANDLER",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "GinGdakiNicHandler",
+  "sites": [
+   "src/transport/gdaki/gin_host_gdaki.cc:52"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_GIN_GDAKI_QP_DEPTH",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "128",
+  "cname": "GinGdakiQpDepth",
+  "sites": [
+   "src/transport/gdaki/gin_host_gdaki.cc:53"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_GIN_NCONTEXTS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_GIN_MAX_CONTEXTS",
+  "cname": "GinNcontexts",
+  "sites": [
+   "src/gin/gin_host.cc:56"
+  ],
+  "other": false,
+  "module": "gin"
+ },
+ {
+  "name": "NCCL_GIN_PROXY_QUEUE_SIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "GinProxyQueueSize",
+  "sites": [
+   "src/gin/gin_host_proxy.cc:17"
+  ],
+  "other": false,
+  "module": "gin"
+ },
+ {
+  "name": "NCCL_GIN_SIGNAL_POOL_SIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "64 << 10",
+  "cname": "GinSignalPoolSize",
+  "sites": [
+   "src/gin/gin_host.cc:17"
+  ],
+  "other": false,
+  "module": "gin"
+ },
+ {
+  "name": "NCCL_GIN_TYPE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "GinType",
+  "sites": [
+   "src/gin/gin_host.cc:16"
+  ],
+  "other": false,
+  "module": "gin"
+ },
+ {
+  "name": "NCCL_GRAPH_DUMP_FILE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/search.cc:1231"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_GRAPH_DUMP_FILE_RANK",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "GraphDumpFileRank",
+  "sites": [
+   "src/init.cc:734"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_GRAPH_FILE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/search.cc:1021"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_GRAPH_HELPER_DISABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "DisableGraphHelper",
+  "sites": [
+   "src/init.cc:344"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_GRAPH_MIXING_SUPPORT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "GraphMixingSupport",
+  "sites": [
+   "src/misc/strongstream.cc:157"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_GRAPH_REGISTER",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "GraphRegister",
+  "sites": [
+   "src/enqueue.cc:258"
+  ],
+  "other": false,
+  "module": "enqueue.cc"
+ },
+ {
+  "name": "NCCL_GROUP_CUDA_STREAM",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_GROUP_CUDA_STREAM",
+  "cname": "GroupCudaStream",
+  "sites": [
+   "src/init.cc:53"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_HOSTID",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/misc/utils.cc:87"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_IB_ADAPTIVE_ROUTING",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "IbAdaptiveRouting",
+  "sites": [
+   "src/transport/net_ib.cc:132"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_ADDR_FAMILY",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/transport/net_ib.cc:269"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_ADDR_RANGE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/transport/net_ib.cc:291"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_AR_THRESHOLD",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "8192",
+  "cname": "IbArThreshold",
+  "sites": [
+   "src/transport/net_ib.cc:130"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_DATA_DIRECT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "IbDataDirect",
+  "sites": [
+   "src/transport/net_ib.cc:136"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_DISABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "IbDisable",
+  "sites": [
+   "src/transport/net_ib.cc:507"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_ECE_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "IbEceEnable",
+  "sites": [
+   "src/transport/net_ib.cc:135"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_FIFO_TC",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "IbFifoTc",
+  "sites": [
+   "src/transport/net_ib.cc:133"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_GID_INDEX",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "IbGidIndex",
+  "sites": [
+   "src/transport/net_ib.cc:121"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_HCA",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/transport/net_ib.cc:701"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_MERGE_NICS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "IbMergeNics",
+  "sites": [
+   "src/transport/net_ib.cc:509"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_MERGE_VFS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "IbMergeVfs",
+  "sites": [
+   "src/transport/net_ib.cc:508"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_MQP_RETRY_ALL",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "IbMQpRetryAll",
+  "sites": [
+   "src/misc/ibvwrap.cc:96"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_IB_MQP_RETRY_CNT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "34",
+  "cname": "IbMQpRetryCnt",
+  "sites": [
+   "src/misc/ibvwrap.cc:97"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_IB_MQP_RETRY_SLEEP_MSEC",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "100",
+  "cname": "IbMQpRetryTimeout",
+  "sites": [
+   "src/misc/ibvwrap.cc:98"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_IB_PCI_RELAXED_ORDERING",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "2",
+  "cname": "IbPciRelaxedOrdering",
+  "sites": [
+   "src/transport/net_ib.cc:131"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_PKEY",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "IbPkey",
+  "sites": [
+   "src/transport/net_ib.cc:126"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_QPS_PER_CONNECTION",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "IbQpsPerConn",
+  "sites": [
+   "src/transport/net_ib.cc:1215"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_RETRY_CNT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "7",
+  "cname": "IbRetryCnt",
+  "sites": [
+   "src/transport/net_ib.cc:125"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_RETURN_ASYNC_EVENTS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "IbAsyncEvents",
+  "sites": [
+   "src/transport/net_ib.cc:134"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_ROCE_VERSION_NUM",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "2",
+  "cname": "IbRoceVersionNum",
+  "sites": [
+   "src/transport/net_ib.cc:123"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_ROUTABLE_FLID_GID_INDEX",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "IbRoutableFlidIbGidIndex",
+  "sites": [
+   "src/transport/net_ib.cc:122"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_SL",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "IbSl",
+  "sites": [
+   "src/transport/net_ib.cc:128"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_SPLIT_DATA_ON_QPS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "IbSplitDataOnQps",
+  "sites": [
+   "src/transport/net_ib.cc:2062"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_TC",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "IbTc",
+  "sites": [
+   "src/transport/net_ib.cc:129"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_TIMEOUT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "20",
+  "cname": "IbTimeout",
+  "sites": [
+   "src/transport/net_ib.cc:124"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_USE_INLINE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "IbUseInline",
+  "sites": [
+   "src/transport/net_ib.cc:127"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IB_WARN_RAIL_LOCAL",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "IbWarnRailLocal",
+  "sites": [
+   "src/transport/net_ib.cc:1615"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_IGNORE_CPU_AFFINITY",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "IgnoreCpuAffinity",
+  "sites": [
+   "src/graph/topo.cc:1726"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_IGNORE_DISABLED_P2P",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "IgnoreDisabledP2p",
+  "sites": [
+   "src/graph/paths.cc:255"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_INSPECTOR_DUMP_DIR",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/inspector/inspector.cc:719",
+   "ext-profiler/inspector/inspector.cc:908"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_INSPECTOR_DUMP_THREAD_ENABLE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/inspector/inspector.cc:906",
+   "ext-profiler/inspector/inspector.cc:963"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/inspector/inspector.cc:907",
+   "ext-profiler/inspector/inspector.cc:972"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_INSPECTOR_DUMP_VERBOSE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/inspector/inspector.cc:909",
+   "ext-profiler/inspector/inspector.cc:967"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_INSPECTOR_ENABLE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/inspector/inspector.cc:905",
+   "ext-profiler/inspector/inspector.cc:944"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_L1_SHARED_MEMORY_CARVEOUT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "L1SharedMemoryCarveout",
+  "sites": [
+   "src/enqueue.cc:25"
+  ],
+  "other": false,
+  "module": "enqueue.cc"
+ },
+ {
+  "name": "NCCL_LAUNCH_MODE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/init.cc:1361"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_LAUNCH_ORDER_IMPLICIT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "LaunchOrderImplicit",
+  "sites": [
+   "src/enqueue.cc:1396"
+  ],
+  "other": false,
+  "module": "enqueue.cc"
+ },
+ {
+  "name": "NCCL_LAUNCH_RACE_FATAL",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "LaunchRaceFatal",
+  "sites": [
+   "src/misc/strongstream.cc:158"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_LEGACY_CUDA_REGISTER",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "LegacyCudaRegister",
+  "sites": [
+   "src/transport/p2p.cc:95"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_LL128_BUFFSIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "Ll128BuffSize",
+  "sites": [
+   "src/init.cc:702"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_LL128_C2C",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "Ll128C2c",
+  "sites": [
+   "src/graph/tuning.cc:221"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_LL128_NTHREADS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "Ll128Nthreads",
+  "sites": [
+   "src/graph/tuning.cc:14"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_LL_BUFFSIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "LlBuffSize",
+  "sites": [
+   "src/init.cc:701"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_LOCAL_REGISTER",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "LocalRegister",
+  "sites": [
+   "src/register/register.cc:15"
+  ],
+  "other": false,
+  "module": "register"
+ },
+ {
+  "name": "NCCL_MAX_CTAS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "MaxCTAs",
+  "sites": [
+   "src/init.cc:1415"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_MAX_NCHANNELS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "MaxNchannels",
+  "sites": [
+   "src/graph/connect.cc:326"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_MAX_NRINGS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "MaxNrings",
+  "sites": [
+   "src/graph/connect.cc:323"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_MAX_P2P_NCHANNELS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "MAXCHANNELS",
+  "cname": "MaxP2pNChannels",
+  "sites": [
+   "src/graph/paths.cc:857"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_MEM_SYNC_DOMAIN",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "cudaLaunchMemSyncDomainRemote",
+  "cname": "MemSyncDomain",
+  "sites": [
+   "src/enqueue.cc:1562"
+  ],
+  "other": false,
+  "module": "enqueue.cc"
+ },
+ {
+  "name": "NCCL_MIN_CTAS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "MinCTAs",
+  "sites": [
+   "src/init.cc:1416"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_MIN_NCHANNELS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "MinNchannels",
+  "sites": [
+   "src/graph/connect.cc:325"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_MIN_NRINGS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "MinNrings",
+  "sites": [
+   "src/graph/connect.cc:322"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_MIN_P2P_NCHANNELS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "MinP2pNChannels",
+  "sites": [
+   "src/graph/paths.cc:856"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_MNNVL_CLIQUE_ID",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "MNNVLCliqueId",
+  "sites": [
+   "src/init.cc:613"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_MNNVL_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "2",
+  "cname": "MNNVLEnable",
+  "sites": [
+   "src/init.cc:740"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_MNNVL_RAIL_PER_HOST",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "MnnvlRailPerHost",
+  "sites": [
+   "src/graph/search.cc:557"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_MNNVL_SCATTER_NETS_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "ScatterEnable",
+  "sites": [
+   "src/graph/search.cc:507"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_MNNVL_UUID",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "MNNVLUUID",
+  "sites": [
+   "src/init.cc:612"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_NCHANNELS_PER_NET_PEER",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "NChannelsPerNetPeer",
+  "sites": [
+   "src/init.cc:1419"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_NET",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/init.cc:1706"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_NETDEVS_POLICY",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/topo.cc:1602"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NET_DISABLE_INTRA",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "NetDisableIntra",
+  "sites": [
+   "src/graph/paths.cc:533"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NET_FORCE_FLUSH",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "NetForceFlush",
+  "sites": [
+   "src/graph/paths.cc:508"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NET_FORCE_MERGE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/topo.cc:1400"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NET_GDR_C2C",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "NetGdrC2c",
+  "sites": [
+   "src/graph/paths.cc:416"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NET_GDR_LEVEL",
+  "kinds": [
+   "MENTION"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/paths.cc:454"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NET_GDR_READ",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "NetGdrRead",
+  "sites": [
+   "src/graph/paths.cc:411"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NET_MERGE_LEVEL",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/topo.cc:1401"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NET_OPTIONAL_RECV_COMPLETION",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "NetOptionalRecvCompletion",
+  "sites": [
+   "src/transport/net.cc:178"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_NET_OVERHEAD",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "NetOverhead",
+  "sites": [
+   "src/graph/tuning.cc:212"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NET_PLUGIN",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/plugin/net.cc:289"
+  ],
+  "other": false,
+  "module": "plugin"
+ },
+ {
+  "name": "NCCL_NET_PLUGIN_REF_COUNT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "NetPluginRefCount",
+  "sites": [
+   "src/plugin/net.cc:37"
+  ],
+  "other": false,
+  "module": "plugin"
+ },
+ {
+  "name": "NCCL_NET_SHARED_BUFFERS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "NetSharedBuffers",
+  "sites": [
+   "src/transport/net.cc:163"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_NET_SHARED_COMMS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "NetSharedComms",
+  "sites": [
+   "src/transport/net.cc:164"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_NSOCKS_PERTHREAD",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "SocketNsocksPerThread",
+  "sites": [
+   "src/transport/net_socket.cc:140"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_NTHREADS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "Nthreads",
+  "sites": [
+   "src/graph/tuning.cc:13"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NVB_DISABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "NvbDisable",
+  "sites": [
+   "src/graph/paths.cc:34"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_NVB_PRECONNECT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "NvbPreconnect",
+  "sites": [
+   "src/init.cc:736"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_NVLINK_UTIL_CENTRIC_SCHED_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "NvlinkUtilCentricSchedEnable",
+  "sites": [
+   "src/init.cc:1420"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_NVLSTREE_MAX_CHUNKSIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "NvlsTreeMaxChunkSize",
+  "sites": [
+   "src/enqueue.cc:1977"
+  ],
+  "other": false,
+  "module": "enqueue.cc"
+ },
+ {
+  "name": "NCCL_NVLS_CHUNKSIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "128*1024",
+  "cname": "NvlsChunkSize",
+  "sites": [
+   "src/transport/nvls.cc:153"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_NVLS_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "2",
+  "cname": "NvlsEnable",
+  "sites": [
+   "src/transport/nvls.cc:152"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_NVLS_NCHANNELS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_CONFIG_UNDEF_INT",
+  "cname": "NvlsChannels",
+  "sites": [
+   "src/init.cc:61"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_NVTX_DISABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "NvtxDisable",
+  "sites": [
+   "src/init_nvtx.cc:19"
+  ],
+  "other": false,
+  "module": "init_nvtx.cc"
+ },
+ {
+  "name": "NCCL_OOB_NET_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "BootstrapNetEnable",
+  "sites": [
+   "src/bootstrap.cc:91"
+  ],
+  "other": false,
+  "module": "bootstrap.cc"
+ },
+ {
+  "name": "NCCL_OOB_NET_IFNAME",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/bootstrap.cc:502"
+  ],
+  "other": false,
+  "module": "bootstrap.cc"
+ },
+ {
+  "name": "NCCL_P2P_DIRECT_DISABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "P2pDirectDisable",
+  "sites": [
+   "src/transport/p2p.cc:309"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_P2P_DISABLE",
+  "kinds": [
+   "MENTION"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/paths.cc:263"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_P2P_LEVEL",
+  "kinds": [
+   "MENTION"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/paths.cc:263"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_P2P_LL_THRESHOLD",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "16384",
+  "cname": "P2pLLThreshold",
+  "sites": [
+   "src/enqueue.cc:779"
+  ],
+  "other": false,
+  "module": "enqueue.cc"
+ },
+ {
+  "name": "NCCL_P2P_NET_CHUNKSIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "(1 << 17)",
+  "cname": "P2pNetChunkSize",
+  "sites": [
+   "src/init.cc:704"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_P2P_NVL_CHUNKSIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "(1 << 19)",
+  "cname": "P2pNvlChunkSize",
+  "sites": [
+   "src/init.cc:706"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_P2P_PCI_CHUNKSIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "(1 << 17)",
+  "cname": "P2pPciChunkSize",
+  "sites": [
+   "src/init.cc:705"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_P2P_PXN_LEVEL",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "2",
+  "cname": "P2pPxnLevel",
+  "sites": [
+   "src/graph/search.cc:1274"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_P2P_READ_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "P2pReadEnable",
+  "sites": [
+   "src/transport/p2p.cc:308"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_P2P_SCHEDULE_GROUP_SIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_MAX_DEV_WORK_P2P_PER_BATCH",
+  "cname": "GroupSize",
+  "sites": [
+   "src/init.cc:766"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_P2P_USE_CUDA_MEMCPY",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "P2pUseCudaMemcpy",
+  "sites": [
+   "src/transport/p2p.cc:115"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_PAT_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "2",
+  "cname": "PatEnable",
+  "sites": [
+   "src/graph/tuning.cc:201"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_PROFILER_PLUGIN",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/plugin/profiler.cc:54"
+  ],
+  "other": false,
+  "module": "plugin"
+ },
+ {
+  "name": "NCCL_PROFILE_COLL_API_POOL_SIZE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:73"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_COLL_POOL_SIZE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:85"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_DUMP_FILE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:180"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_EVENT_MASK",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:67"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_GROUP_API_POOL_SIZE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:70"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_GROUP_POOL_SIZE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:82"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_KERNEL_LAUNCH_POOL_SIZE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:79"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_P2P_API_POOL_SIZE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:76"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_P2P_POOL_SIZE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:88"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_PROXY_CTRL_POOL_SIZE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:91"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROFILE_PROXY_DETACH_POOL_SIZE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/example/plugin.cc:94"
+  ],
+  "other": false,
+  "module": "ext-profiler"
+ },
+ {
+  "name": "NCCL_PROGRESS_APPENDOP_FREQ",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "8",
+  "cname": "ProgressAppendOpFreq",
+  "sites": [
+   "src/proxy.cc:904"
+  ],
+  "other": false,
+  "module": "proxy.cc"
+ },
+ {
+  "name": "NCCL_PROTO",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/enqueue.cc:1855",
+   "src/enqueue.cc:1950",
+   "src/graph/tuning.cc:419"
+  ],
+  "other": false,
+  "module": "enqueue.cc"
+ },
+ {
+  "name": "NCCL_PROXY_APPEND_BATCH_SIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "16",
+  "cname": "ProxyAppendBatchSize",
+  "sites": [
+   "src/proxy.cc:778"
+  ],
+  "other": false,
+  "module": "proxy.cc"
+ },
+ {
+  "name": "NCCL_PROXY_CPUSET",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/proxy.cc:909"
+  ],
+  "other": false,
+  "module": "proxy.cc"
+ },
+ {
+  "name": "NCCL_PROXY_DUMP_SIGNAL",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "ProxyDumpSignal",
+  "sites": [
+   "src/proxy.cc:903"
+  ],
+  "other": false,
+  "module": "proxy.cc"
+ },
+ {
+  "name": "NCCL_PXN_C2C",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "PxnC2c",
+  "sites": [
+   "src/graph/paths.cc:639"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_PXN_DISABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "PxnDisable",
+  "sites": [
+   "src/graph/paths.cc:592"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_RAS_ADDR",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/ras/client_support.cc:168"
+  ],
+  "other": false,
+  "module": "ras"
+ },
+ {
+  "name": "NCCL_RAS_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "RasEnable",
+  "sites": [
+   "src/bootstrap.cc:630"
+  ],
+  "other": false,
+  "module": "bootstrap.cc"
+ },
+ {
+  "name": "NCCL_RAS_TIMEOUT_FACTOR",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "RasTimeoutFactor",
+  "sites": [
+   "src/ras/ras.cc:77"
+  ],
+  "other": false,
+  "module": "ras"
+ },
+ {
+  "name": "NCCL_REPORT_CONNECT_PROGRESS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "ReportConnectProgress",
+  "sites": [
+   "src/transport.cc:71"
+  ],
+  "other": false,
+  "module": "transport.cc"
+ },
+ {
+  "name": "NCCL_RUNTIME_CONNECT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "RuntimeConnect",
+  "sites": [
+   "src/init.cc:57"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_SET_CPU_STACK_SIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "SetCpuStackSize",
+  "sites": [
+   "src/init.cc:62"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_SET_STACK_SIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "SetStackSize",
+  "sites": [
+   "src/init.cc:1412"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_SET_THREAD_NAME",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "SetThreadName",
+  "sites": [
+   "src/debug.cc:417"
+  ],
+  "other": false,
+  "module": "debug.cc"
+ },
+ {
+  "name": "NCCL_SHM_DISABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "ShmDisable",
+  "sites": [
+   "src/transport/shm.cc:65"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_SHM_LOCALITY",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "SHM_RECV_SIDE",
+  "cname": "ShmLocality",
+  "sites": [
+   "src/transport/shm.cc:70"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_SHM_MEMCPY_MODE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "SHM_SEND_SIDE",
+  "cname": "ShmMemcpyMode",
+  "sites": [
+   "src/transport/shm.cc:67"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_SHM_USE_CUDA_MEMCPY",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "ShmUseCudaMemcpy",
+  "sites": [
+   "src/transport/shm.cc:66"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_SINGLE_PROC_MEM_REG_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "SingleProcMemRegEnable",
+  "sites": [
+   "src/group.cc:464"
+  ],
+  "other": false,
+  "module": "group.cc"
+ },
+ {
+  "name": "NCCL_SOCKET_FAMILY",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/misc/socket.cc:116"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_SOCKET_IFNAME",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/misc/socket.cc:361"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_SOCKET_INLINE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1 << 7",
+  "cname": "SocketInlineSize",
+  "sites": [
+   "src/transport/net_socket.cc:138"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_SOCKET_MIN_TASKSIZE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1 << 16",
+  "cname": "SocketMinTaskSize",
+  "sites": [
+   "src/transport/net_socket.cc:139"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_SOCKET_NTHREADS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-2",
+  "cname": "SocketNthreads",
+  "sites": [
+   "src/transport/net_socket.cc:141"
+  ],
+  "other": false,
+  "module": "transport"
+ },
+ {
+  "name": "NCCL_SOCKET_RCVBUF",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "SocketMaxRecvBuff",
+  "sites": [
+   "src/misc/socket.cc:464"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_SOCKET_RETRY_CNT",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "34",
+  "cname": "RetryCnt",
+  "sites": [
+   "src/misc/socket.cc:17"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_SOCKET_RETRY_SLEEP_MSEC",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "100",
+  "cname": "RetryTimeOut",
+  "sites": [
+   "src/misc/socket.cc:18"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_SOCKET_SNDBUF",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "SocketMaxSendBuff",
+  "sites": [
+   "src/misc/socket.cc:465"
+  ],
+  "other": false,
+  "module": "misc"
+ },
+ {
+  "name": "NCCL_SYM_CTAS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "SymCTAs",
+  "sites": [
+   "src/sym_kernels.cc:104"
+  ],
+  "other": false,
+  "module": "sym_kernels.cc"
+ },
+ {
+  "name": "NCCL_SYM_KERNEL",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/scheduler/symmetric_sched.cc:82",
+   "src/sym_kernels.cc:85"
+  ],
+  "other": false,
+  "module": "scheduler"
+ },
+ {
+  "name": "NCCL_THREAD_THRESHOLDS",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/tuning.cc:552"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_TOPO_DUMP_FILE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/init.cc:976"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_TOPO_DUMP_FILE_RANK",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "0",
+  "cname": "TopoDumpFileRank",
+  "sites": [
+   "src/graph/topo.cc:715"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_TOPO_FILE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/graph/topo.cc:1421"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_TUNER_CONFIG_FILE",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-tuner/example/plugin.c:334"
+  ],
+  "other": false,
+  "module": "ext-tuner"
+ },
+ {
+  "name": "NCCL_TUNER_PLUGIN",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/plugin/tuner.cc:56"
+  ],
+  "other": false,
+  "module": "plugin"
+ },
+ {
+  "name": "NCCL_UID_STAGGER_RATE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "7000",
+  "cname": "StaggerRate",
+  "sites": [
+   "src/bootstrap.cc:627"
+  ],
+  "other": false,
+  "module": "bootstrap.cc"
+ },
+ {
+  "name": "NCCL_UID_STAGGER_THRESHOLD",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "256",
+  "cname": "StaggerThreshold",
+  "sites": [
+   "src/bootstrap.cc:628"
+  ],
+  "other": false,
+  "module": "bootstrap.cc"
+ },
+ {
+  "name": "NCCL_UNPACK_DOUBLE_NCHANNELS",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "UnpackDoubleNChannels",
+  "sites": [
+   "src/graph/connect.cc:372"
+  ],
+  "other": false,
+  "module": "graph"
+ },
+ {
+  "name": "NCCL_WARN_ENABLE_DEBUG_INFO",
+  "kinds": [
+   "MENTION"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "src/debug.cc:125"
+  ],
+  "other": false,
+  "module": "debug.cc"
+ },
+ {
+  "name": "NCCL_WIN_ENABLE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "1",
+  "cname": "WinEnable",
+  "sites": [
+   "src/init.cc:58"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_WIN_STRIDE",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "-1",
+  "cname": "WinStride",
+  "sites": [
+   "src/dev_runtime.cc:14"
+  ],
+  "other": false,
+  "module": "dev_runtime.cc"
+ },
+ {
+  "name": "NCCL_WORK_ARGS_BYTES",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "INT64_MAX",
+  "cname": "WorkArgsBytes",
+  "sites": [
+   "src/init.cc:349"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NCCL_WORK_FIFO_BYTES",
+  "kinds": [
+   "PARAM"
+  ],
+  "default": "NCCL_WORK_FIFO_BYTES_DEFAULT",
+  "cname": "WorkFifoBytes",
+  "sites": [
+   "src/init.cc:348"
+  ],
+  "other": false,
+  "module": "init.cc"
+ },
+ {
+  "name": "NTHREADS",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "examples/01_communicators/02_one_device_per_pthread/main.cc:138",
+   "examples/common/src/utils.cc:174"
+  ],
+  "other": true,
+  "module": "examples"
+ },
+ {
+  "name": "SLURM_JOBID",
+  "kinds": [
+   "GETENV"
+  ],
+  "default": "",
+  "cname": "",
+  "sites": [
+   "ext-profiler/inspector/inspector.cc:726"
+  ],
+  "other": true,
+  "module": "ext-profiler"
+ }
+]
