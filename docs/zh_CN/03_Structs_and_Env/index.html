@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NCCL 2.28.9 源码分析 · 结构体与环境变量总览</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232563eb'/><text x='16' y='22' text-anchor='middle' font-family='monospace' font-size='18' font-weight='bold' fill='white'>N</text></svg>">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="home">
+  <header class="topbar">
+    <a class="brand" href="index.html">NCCL 源码分析 <span class="ver">v2.28.9</span></a>
+    <nav aria-label="主导航">
+      <a class="on" href="index.html">首页</a>
+      <a href="structs.html">结构体</a>
+      <a href="env.html">环境变量</a>
+      <a href="structs.html#ConstsCore">常量表</a>
+    </nav>
+    <div class="spacer"></div>
+    <button type="button" class="icon-btn" id="theme-btn" aria-label="切换主题">🌙 深色</button>
+  </header>
+
+  <main class="home-wrap" id="home-root">
+    <section class="hero">
+      <h1>NCCL 2.28.9 源码结构体与环境变量精讲（初学者版）</h1>
+      <p class="lead">
+        面向第一次阅读 NCCL 源码的开发者：按“由外到内”的 <b>7 篇 24 章</b> 分层拆解全部结构体、枚举与联合体（包含头文件与 <code>.cc</code> 内部及函数局部定义），完整保留 C/C++ 类型，支持成员类型<b>跨章双向跳转与多层返回</b>，并完整整合 207 个环境变量与 43 个核心常量。
+      </p>
+      <div class="hero-actions">
+        <a class="btn-primary" href="structs.html#ch=C01">🚀 从第 1 章（对外 API）开始读</a>
+        <a class="btn-secondary" href="structs.html#ncclComm">🧭 直达核心：ncclComm（通信器）</a>
+        <a class="btn-secondary" href="structs.html#ConstsCore">📏 先看 43 个核心常量表</a>
+        <a class="btn-secondary" href="env.html">⚙️ 浏览 207 个环境变量</a>
+      </div>
+      <div class="stat-grid" id="home-stats">
+        <div class="stat-card"><div class="num">加载中…</div><div class="lbl">正在读取实时统计数据</div></div>
+      </div>
+    </section>
+
+    <h2 class="sec-title">🗺️ 初学者 4 步上手路线图</h2>
+    <div class="roadmap">
+      <article class="step-card">
+        <span class="step-no">STEP 1 · 建基本盘</span>
+        <h3>先记住 43 个硬编码常量</h3>
+        <p>在看结构体里的数组长度（如 <code>channels[MAXCHANNELS]</code>、<code>NCCL_STEPS</code>）之前，花 3 分钟扫一遍常量表，就不会被各种上限数字绕晕。</p>
+        <div class="links">
+          <a class="chip-link" href="structs.html#ConstsCore">ConstsCore 常量表</a>
+          <a class="chip-link" href="structs.html#ConstsCore--MAXCHANNELS">MAXCHANNELS</a>
+          <a class="chip-link" href="structs.html#ConstsCore--NCCL_STEPS">NCCL_STEPS</a>
+        </div>
+      </article>
+      <article class="step-card">
+        <span class="step-no">STEP 2 · 看对外入口</span>
+        <h3>从公开 API 与配置项入手</h3>
+        <p>理解用户调用 NCCL 时真正接触的少数类型：错误码、数据类型、规约操作、建群门票 <code>ncclUniqueId</code> 与初始化配置 <code>ncclConfig_t</code>。</p>
+        <div class="links">
+          <a class="chip-link" href="structs.html#ch=C01">C01 公开 API</a>
+          <a class="chip-link" href="structs.html#ncclUniqueId">ncclUniqueId</a>
+          <a class="chip-link" href="structs.html#ncclConfig_v22800">ncclConfig_v22800</a>
+        </div>
+      </article>
+      <article class="step-card">
+        <span class="step-no">STEP 3 · 抓核心总控</span>
+        <h3>按 17 个功能分组拆解 ncclComm</h3>
+        <p><code>ncclComm</code> 是每张 GPU 的通信器总管家，已按功能折叠成 17 个清晰小节。遇到不认识的成员类型直接点进去，看完按右下角按钮逐层返回。</p>
+        <div class="links">
+          <a class="chip-link" href="structs.html#ncclComm">ncclComm</a>
+          <a class="chip-link" href="structs.html#ch=C02">C02 通信器总控</a>
+          <a class="chip-link" href="structs.html#ch=C14">C14 内存与缓冲注册</a>
+        </div>
+      </article>
+      <article class="step-card">
+        <span class="step-no">STEP 4 · 通 GPU 侧 &amp; 调参</span>
+        <h3>看懂 CPU 到 GPU Kernel 的接力</h3>
+        <p>了解 CPU 准备好的通道、环/树连接与任务包如何交接给 GPU Kernel 执行；再结合 207 个环境变量排查与调优。</p>
+        <div class="links">
+          <a class="chip-link" href="structs.html#ch=C05">C05 主机-设备共享状态</a>
+          <a class="chip-link" href="structs.html#ncclChannel">ncclChannel</a>
+          <a class="chip-link" href="env.html">207 个环境变量</a>
+        </div>
+      </article>
+    </div>
+
+    <h2 class="sec-title">💡 阅读与交互技巧</h2>
+    <div class="part-block">
+      <ul style="margin:0;padding-left:20px;color:var(--text-2);font-size:.92rem">
+        <li><b>双向跳转与多层返回：</b>成员“类型”栏或正文里带虚线下划线的类型名均可点击（支持跨章自动加载目标并高亮闪烁）；右下角会浮动显示 <code>↩ 返回 来源结构体.成员</code>，支持连续深入多层并逐层原路退回（快捷键 <kbd>Alt</kbd> + <kbd>←</kbd>）。</li>
+        <li><b>结构树 &amp; 反向引用：</b>每张卡片顶部列出 <code>📦 内部包含/引用</code> 与 <code>📌 被这些结构体引用</code>，并可展开 <code>🌳 结构树</code> 逐层透视嵌套关系。</li>
+        <li><b>超长结构体分组折叠：</b>像 <code>ncclComm</code> 这类成员很多的卡片已按功能分节，点击任意分节标题行或卡片右上角“折叠全部分组”即可按需收起。</li>
+        <li><b>全量实时检索：</b>在结构体页或环境变量页按 <kbd>/</kbd> 聚焦搜索框，支持按结构体名、中文短名、成员变量名、源码文件路径及宏常量名搜索；按 <kbd>Enter</kbd> 直达首条，按 <kbd>Esc</kbd> 清空。</li>
+      </ul>
+    </div>
+
+    <h2 class="sec-title">📚 7 篇 24 章完整目录</h2>
+    <div id="chapter-map"></div>
+  </main>
+
+  <script>
+    window.NCCL = window.NCCL || {
+      chapters: {},
+      addChapter: function (id, cards) { this.chapters[id] = cards; }
+    };
+  </script>
+  <script src="data/meta.js"></script>
+  <script src="data/env.js"></script>
+  <script src="data/consts.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>

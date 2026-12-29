@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NCCL 2.28.9 源码分析 · 结构体与成员浏览</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%232563eb'/><text x='16' y='22' text-anchor='middle' font-family='monospace' font-size='18' font-weight='bold' fill='white'>N</text></svg>">
+  <link rel="stylesheet" href="assets/style.css">
+</head>
+<body data-page="structs">
+  <header class="topbar">
+    <button type="button" class="icon-btn menu-toggle" id="menu-btn" aria-label="展开目录">☰ 目录</button>
+    <a class="brand" href="index.html">NCCL 源码分析 <span class="ver">v2.28.9</span></a>
+    <nav aria-label="主导航">
+      <a href="index.html">首页</a>
+      <a class="on" id="nav-structs" href="structs.html">结构体</a>
+      <a href="env.html">环境变量</a>
+      <a id="nav-consts" href="structs.html#ConstsCore">常量表</a>
+    </nav>
+    <div class="spacer"></div>
+    <button type="button" class="icon-btn" id="theme-btn" aria-label="切换主题">🌙 深色</button>
+  </header>
+
+  <div class="layout">
+    <aside class="side" aria-label="章节导航与全量搜索">
+      <div class="side-search">
+        <div class="search-box">
+          <input id="q" type="search" placeholder="搜结构体 / 中文名 / 成员 / 文件 (按 /)" autocomplete="off" aria-label="搜索结构体、成员、文件路径或常量">
+          <button type="button" class="clear-q" id="q-clear" hidden aria-label="清空搜索">×</button>
+        </div>
+        <div class="search-meta">
+          <span id="q-count">加载索引中…</span>
+        </div>
+      </div>
+      <div id="q-res" hidden></div>
+      <div id="side-list"></div>
+    </aside>
+
+    <main class="main">
+      <div id="struct-root">
+        <div class="empty-state">正在按需加载章节数据…</div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 右下角多层返回浮动栏 -->
+  <div class="back-dock" id="back-dock" hidden aria-live="polite">
+    <div class="back-trail" id="back-trail" hidden></div>
+    <div class="back-bar">
+      <button type="button" id="back-btn" title="返回上一层（快捷键 Alt + ←）">↩ 返回</button>
+      <button type="button" class="trail-btn" id="trail-btn" hidden title="查看或跳回任意一层足迹">足迹 ▾</button>
+      <button type="button" class="clear-btn" id="clear-back-btn" title="清空返回历史">×</button>
+    </div>
+  </div>
+
+  <script>
+    window.NCCL = window.NCCL || {
+      chapters: {},
+      addChapter: function (id, cards) { this.chapters[id] = cards; }
+    };
+  </script>
+  <script src="data/meta.js"></script>
+  <script src="data/consts.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
