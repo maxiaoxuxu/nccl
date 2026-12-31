@@ -77,7 +77,11 @@ def card_data(c, refs_by):
     if c.get('copyOf') is not None: o['copyOf'] = M.card_of[c['copyOf']]['anchor']
     if c.get('copies'): o['copies'] = [[M.card_of[x]['anchor'], M.card_of[x]['t']['file']] for x in c['copies']]
     for k in ('zh', 'brief', 'what', 'life', 'analogy', 'example'):
-        if dn.get(k): o[k] = H(dn[k], c) if k != 'zh' else dn[k]
+        if dn.get(k):
+            if k == 'zh':
+                o[k] = dn[k].replace('`', '').strip()
+            else:
+                o[k] = H(dn[k], c)
     if dn.get('key'): o['key'] = 1
     secs = dn.get('sections', {})
     rows = []; to = collections.OrderedDict(); pending = 0; seen_keys = set()
@@ -114,6 +118,35 @@ def card_data(c, refs_by):
     return o
 
 
+# 每章面向初学者的“先主干、后枝叶 / 按执行流”推荐阅读顺序
+CHAPTER_PRIORITY = {
+    'C01': ['ncclResult_t', 'ncclUniqueId', 'ncclConfig_v22800', 'ncclDataType_t', 'ncclRedOp_t', 'ncclFunc_t', 'ncclScalarResidence_t', 'ncclSimInfo_v22200'],
+    'C02': ['ncclComm', 'ncclSharedResources', 'ncclNodeRanks', 'ncclGroupJob', 'ncclAsyncJob', 'ncclCommInitRankAsyncJob', 'ncclDestructor'],
+    'C03': ['ncclTopoSystem', 'ncclTopoGraph', 'ncclTopoNode', 'ncclTopoLink', 'ncclTopoLinkList', 'ncclXml', 'ncclTopoRanks', 'ncclTopoGdrMode'],
+    'C04': ['ncclInfo', 'ncclTaskColl', 'ncclTaskP2p', 'ncclKernelPlanner', 'ncclKernelPlan', 'ncclTaskCollSorter', 'ncclStrongStream', 'ncclCudaGraph', 'ncclCeColl'],
+    'C05': ['ncclDevKernelArgs', 'ncclKernelComm', 'ncclChannel', 'ncclRing', 'ncclConnector', 'ncclConnInfo', 'ncclDevWorkBatch', 'ncclDevWorkColl'],
+    'C06': ['RingAlgorithm', 'ncclConnFifo', 'ncclPatStep', 'ncclPatShmem', 'PatRSAlgorithm', 'PatAGAlgorithm'],
+    'C07': ['ncclShmemData', 'ncclShmemGroup', 'RunWorkBatch', 'RunWorkColl', 'ProtoSimple', 'ProtoLL', 'ProtoLL128', 'Primitives<T, RedOp, Fan, Direct, ProtoSimple<SlicePerChunk, StepPerSlice, Unroll, MultimemSrcs, MultimemDsts>, P2p, isNetOffload>', 'Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload>', 'Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload>'],
+    'C08': ['BytePack', 'BytePack<16>', 'FuncSum', 'FuncMinMax', 'FuncPreMulSum', 'FuncSumPostDiv', 'Apply_Reduce', 'Apply_Reduce<Fn<T>, EltPerPack>', 'LoadMultimem_BigPackSize'],
+    'C09': ['ncclTransport', 'ncclTransportComm', 'ncclPeerInfo', 'ncclConnect', 'ncclSendMem', 'ncclRecvMem', 'p2pType', 'p2pConnectInfo', 'ncclIpcDesc', 'shmIpcDesc', 'ncclNvlsSharedRes', 'ncclCollNetSharedRes'],
+    'C10': ['ncclProxyState', 'ncclProxyProgressState', 'ncclProxyConnection', 'ncclProxyOp', 'ncclProxyArgs', 'ncclProxySubArgs', 'ncclProxyOpsPool', 'ncclPattern_t', 'ncclProxyMsgType'],
+    'C11': ['sendNetResources', 'recvNetResources', 'connectMap', 'reqSlot', 'sendResources', 'recvResources', 'sharedResources'],
+    'C12': ['ncclIbDev', 'ncclIbMergedDev', 'ncclIbNetCommBase', 'ncclIbSendComm', 'ncclIbRecvComm', 'ncclIbRequest', 'ncclIbSendFifo', 'ncclIbHandle', 'ncclIbConnectionMetadata', 'ncclIbCommState', 'ncclGinIbCollComm'],
+    'C13': ['ncclBootstrapHandle', 'bootstrapState', 'ncclSocket', 'ncclSocketAddress', 'ncclNetSocketComm', 'ncclNetSocketRequest', 'ncclIpcSocket', 'shmHandleInternal', 'extInfo'],
+    'C14': ['ncclRegCache', 'ncclReg', 'ncclShadowPool', 'ncclSpace'],
+    'C15': ['ncclDevComm', 'ncclDevCommRequirements', 'ncclWindow_vidmem', 'ncclDevrState', 'ncclDevrWindow', 'ncclSymPtr', 'ncclTeam', 'ncclCoopCta', 'ncclBarrierSession', 'ncclLsaBarrierSession', 'ncclLLA2ASession', 'ncclSymkArgsHandler'],
+    'C16': ['ncclGinState', 'ncclGin_BackendMask', 'ncclGinBarrierSession', 'ncclGinProxyGpuCtx_t', 'ncclGinProxyGfd_t', 'ncclGinProxyQword_t', 'ncclGinGdakiGPUContext', 'gdaki_context'],
+    'C17': ['rasClient', 'rasConnection', 'rasPeerInfo', 'rasMsg', 'rasCollective', 'rasRankInit', 'comm::rank'],
+    'C18': ['ncclNet_v11_t', 'ncclNetProperties_v11_t', 'ncclCollNet_v11_t', 'ncclGin_v11_t', 'ncclProfiler_v5_t', 'ncclProfilerEventDescr_v5_t', 'ncclProfilerEventStateArgs_v5_t', 'ncclProfilerEventState_t', 'ncclTuner_v5_t', 'ncclTunerConstants_v5_t', 'ncclEnv_v1_t'],
+    'C19': ['inspectorCommInfo', 'inspectorCollInfo', 'inspectorCompletedCollInfo', 'inspectorDumpThread', 'inspectorTimingSource_t', 'TunerContext', 'TuningConfig', 'context', 'context_t'],
+    'C20': ['ncclMemoryPool', 'ncclMemoryStack', 'ncclIntruQueue', 'ncclIntruQueueMpsc', 'gdr_mem_desc', 'nvmlGpuFabricInfo_v2_t', 'nvmlFieldValue_st', 'payload_schema', 'ncclOptionalNvtxScopedRange', 'ncclOptionalNvtxPayloadRange'],
+    'C21': ['ibv_device_attr', 'ibv_port_attr', 'ibv_gid', 'ibv_pd', 'ibv_mr', 'ibv_access_flags', 'ibv_qp_type', 'ibv_qp_cap', 'ibv_qp_init_attr', 'ibv_qp_attr', 'ibv_send_wr', 'ibv_recv_wr', 'ibv_sge', 'ibv_wc', 'ibv_wc_status'],
+    'C22': ['nvtxEventAttributes_v2', 'domain', 'event_attributes', 'registered_string_in', 'nvtxPayloadData_v1', 'nvtxPayloadSchemaAttr_v1', 'nvtxPayloadSchemaEntry_v1', 'nvtxMemHeapDesc_v1', 'nvtxGlobals_t', 'NvtxExportTableCallbacks'],
+    'C23': ['doca_gpu_dev_verbs_qp', 'doca_gpu_dev_verbs_cq', 'doca_gpu_dev_verbs_wqe', 'doca_gpunetio_ib_mlx5_cqe64', 'doca_gpu_verbs_qp', 'doca_gpu_verbs_qp_hl', 'doca_gpu_dev_verbs_nic_handler', 'doca_verbs_uar_allocation_type', 'mlx5_ifc_cqc_bits'],
+    'C24': ['mlx5_ifc_cmd_hca_cap_bits', 'mlx5_ifc_query_hca_cap_in_bits', 'mlx5_ifc_qpc_bits', 'mlx5_ifc_create_qp_in_bits', 'mlx5_ifc_wq_bits', 'mlx5_ifc_umem_bits', 'mlx5_ifc_mkc_bits', 'mlx5_ifc_eqc_bits'],
+}
+
+
 def build_structs():
     refs_by = collections.defaultdict(list)
     per_ch = collections.OrderedDict((ch['id'], []) for ch in CHAPTERS)
@@ -121,8 +154,14 @@ def build_structs():
         for c in M.chapter_cards[ch['id']]: per_ch[ch['id']].append(card_data(c, refs_by))
     index = []
     for chid, cards in per_ch.items():
-        # 阅读顺序：写作者标记为重点（key=True）的卡片排在前面，其余按源码文件 / 行号
-        cards.sort(key=lambda o: (0 if o.get('key') else 1))
+        # 阅读顺序：正本优先于副本 -> 重点优先 -> 初学者逻辑顺序 -> 具名类型优先于匿名 -> 源码文件/行号
+        prio_map = {name: i for i, name in enumerate(CHAPTER_PRIORITY.get(chid, []))}
+        cards.sort(key=lambda o: (
+            1 if o.get('copyOf') else 0,
+            0 if o.get('key') else 1,
+            prio_map.get(o['n'], 999),
+            1 if o['n'].startswith('匿名') else 0,
+        ))
         for o in cards:
             o['by'] = refs_by.get(o['a'], [])
             index.append([o['a'], o['n'], o['k'], chid, markup.plain(re.sub(r'<[^>]+>', '', o.get('brief', '')))[:80], o.get('zh', ''), o['pending'], o['file']])

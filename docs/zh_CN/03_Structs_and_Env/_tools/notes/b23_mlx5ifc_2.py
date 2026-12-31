@@ -287,7 +287,8 @@ N[1276] = dict(
 
 N[1277] = dict(
     expect='mlx5_ifc_query_hca_cap_in_bits',
-    zh='查询 HCA 能力命令输入信箱（`QUERY_HCA_CAP_IN`）',
+    zh='查询 HCA 能力命令输入信箱（QUERY_HCA_CAP_IN）',
+    key=True,
     brief='向 ConnectX 固件发送 `MLX5_CMD_OP_QUERY_HCA_CAP`（`0x100`）时的 16 字节输入请求包：通过 `op_mod` 组合“能力类别 + 最大/当前模式（[[mlx5_cap_mode]]）”来点菜查询所需的能力表！',
     what=(
         '在 C23 [[doca_verbs_device_attr.query_caps]] 中，每次查询都按这三步填表：\n'
@@ -357,6 +358,7 @@ N[1280] = dict(
 N[1281] = dict(
     expect='mlx5_ifc_mkc_bits',
     zh='ConnectX 内存密钥硬件上下文（Memory Key Context, MKC）',
+    key=True,
     brief='RDMA 中每一个 `lkey` / `rkey`（内存区域 MR / 内存窗口 MW）在 ConnectX 芯片内部的真实硬件数据结构！精确记录该内存块的起止虚拟地址 `start_addr`/`len`、所属保护域 `pd`、本地/远端读写与原子权限（`lr/lw/rr/rw/a`）、PCIe 宽松排序、页大小以及页表规模！',
     what=(
         '当你在 C12 `net_ib.cc` 或 C16 GDAKI（[[ncclGinGdakiMemHandle]]）里注册一块 GPU 显存并拿到 `lkey` / `rkey` 时，网卡芯片正是拿着这 32 位 Key 的高 24 位（`mkey_index`）去片上表项里查出这份 **MKC**，'

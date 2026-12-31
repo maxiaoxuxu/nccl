@@ -401,6 +401,11 @@ N[598] = dict(
         '- **`IBV_WC_RNR_RETRY_EXC_ERR`（13）**：对端接收队列暂时没有提前投递 `ibv_post_recv`，导致 RNR 重试耗尽！'
     ),
     life='由网卡硬件写入 CQE，驱动解码填入 [[ibv_wc.status]]，可通过 `ibv_wc_status_str()` 转为可读英文名。',
+    sections={
+        'IBV_WC_SUCCESS': '1. 成功与本地端错误（0–8：长度 / 保护 lkey / 队列冲刷）',
+        'IBV_WC_REM_INV_REQ_ERR': '2. 远端错误与高频网络超时（9–13：rkey 越界 / 丢包重传 / RNR）',
+        'IBV_WC_LOC_RDD_VIOL_ERR': '3. RD 数据报与严重/通用硬件故障（14–21）',
+    },
     m={
         'IBV_WC_SUCCESS': '`0`：工作请求执行成功！',
         'IBV_WC_LOC_LEN_ERR': '`1`：本地长度错误（发送或接收缓冲区的总字节数小于实际到达消息长度，或超出单包限制）。',

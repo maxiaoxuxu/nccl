@@ -43,13 +43,16 @@
     </main>
   </div>
 
-  <!-- 右下角多层返回浮动栏 -->
-  <div class="back-dock" id="back-dock" hidden aria-live="polite">
-    <div class="back-trail" id="back-trail" hidden></div>
-    <div class="back-bar">
-      <button type="button" id="back-btn" title="返回上一层（快捷键 Alt + ←）">↩ 返回</button>
-      <button type="button" class="trail-btn" id="trail-btn" hidden title="查看或跳回任意一层足迹">足迹 ▾</button>
-      <button type="button" class="clear-btn" id="clear-back-btn" title="清空返回历史">×</button>
+  <!-- 右下角浮动控件：返回顶部 + 多层返回栏 -->
+  <div class="float-stack">
+    <button type="button" class="top-btn" id="top-btn" hidden title="回到页面顶部">↑ 顶部</button>
+    <div class="back-dock" id="back-dock" hidden aria-live="polite">
+      <div class="back-trail" id="back-trail" hidden></div>
+      <div class="back-bar">
+        <button type="button" id="back-btn" title="返回上一层（快捷键 Alt + ←）">↩ 返回</button>
+        <button type="button" class="trail-btn" id="trail-btn" hidden title="查看或跳回任意一层足迹">足迹 ▾</button>
+        <button type="button" class="clear-btn" id="clear-back-btn" title="清空返回历史">×</button>
+      </div>
     </div>
   </div>
 

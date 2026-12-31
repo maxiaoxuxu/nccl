@@ -630,10 +630,10 @@ N[569] = dict(
     key=True,
     brief='所有传统 NCCL 集合/P2P GPU kernel 的统一入口参数头（16 字节对齐），后面紧跟各通道的 [[ncclDevWorkBatch]] 数组及可选内联工作单。',
     what=(
-        '当你启动一个 NCCL GPU kernel 时，CPU 传给 GPU 的**唯一参数块**就是一个装在 [[ncclDevKernelArgsStorage]] 里的 `ncclDevKernelArgs`（外加紧跟在其后的变长负载）：\n\n'
-        '```text\n'
-        '[ ncclDevKernelArgs 参数头 ] + [ ncclDevWorkBatch batches[] 批次索引数组 ] + [ （仅 Args 模式）内联 ncclDevWork* 工作单 ]\n'
-        '```\n\n'
+        '当你启动一个 NCCL GPU kernel 时，CPU 传给 GPU 的**唯一参数块**就是一个装在 [[ncclDevKernelArgsStorage]] 里的 `ncclDevKernelArgs`（外加紧跟在其后的变长负载），内存顺序依次为：\n'
+        '- 第一段：`ncclDevKernelArgs` 固定参数头（含通信器指针、通道掩码与工作单位置）；\n'
+        '- 第二段：各激活通道的 [[ncclDevWorkBatch]] `batches[]` 批次索引数组；\n'
+        '- 第三段（仅 `Args` 模式）：直接内联在尾部的 `ncclDevWork*` 工作单。\n\n'
         'GPU 上第 `blockIdx.x` 个线程块一启动（`src/device/common.h`）：\n'
         '1. 用 `channelMask` 查出自己对应哪一条逻辑通道 `channelId`；\n'
         '2. 沿 `comm` 指针加载 [[ncclKernelComm]] 和自己的 [[ncclDevChannel]] 到片上共享内存；\n'

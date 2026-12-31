@@ -1071,7 +1071,8 @@ N[1391] = dict(
 
 N[1392] = dict(
     expect='mlx5_ifc_qpc_bits',
-    zh='★ ConnectX 队列对核心硬件上下文（QP Context, QPC —— 104 项位域）',
+    zh='ConnectX 队列对核心硬件上下文（QP Context, QPC）',
+    key=True,
     brief='整本 `mlx5_ifc.h` 中与 NCCL GDAKI / C23 [[doca_verbs_qp]] 联系最紧密的核心硬件结构（228 字节，71 个有效字段 + 33 个保留间隙）！从 `CREATE_QP`、`RST2INIT`、`INIT2RTR`、`RTR2RTS` 到 `QUERY_QP`，网卡固件里每一条 RDMA 连接的全部家当（状态、PD、SQ/RQ 深度、UAR 门铃页、对端 QPN、主/备路由 [[mlx5_ifc_ads_bits]]、PSN 序号、重传策略、远端读写/原子权限、CQ 绑定、DBR 显存 UMEM 及硬件收发计数器）全都在这张表里！',
     what=(
         '初学者读懂这张 QPC 表，就彻底打通了 **C21 标准 Verbs（`ibv_qp_init_attr`/`ibv_qp_attr`）→ C23 `doca_verbs_qp.cpp` → ConnectX 网卡芯片硬件** 的完整脉络：\n'
@@ -1230,7 +1231,8 @@ N[1396] = dict(
 
 N[1397] = dict(
     expect='mlx5_ifc_create_qp_in_bits',
-    zh='★ 创建 QP 命令输入信箱（`CREATE_QP_IN` —— 绑定 GPU 显存 WQ UMEM）',
+    zh='创建 QP 命令输入信箱（CREATE_QP_IN —— 绑定 GPU 显存 WQ UMEM）',
+    key=True,
     brief='C23 [[doca_verbs_qp.create_qp_obj]] 下发给 ConnectX 固件的核心建队命令包！除内嵌完整的 [[mlx5_ifc_qpc_bits]] 外，最关键的是尾部的 `wq_umem_valid=1` 与 `wq_umem_id`——正是靠这两个字段，才把发送队列 WQE 环形缓冲区直接安放进了 GPU 显存！',
     what=(
         '传统内核驱动创建主机内存 QP 时会把物理页地址列表填进末尾变长数组 `pas[]`；而 DOCA GPUNetIO 在用户态先用 [[doca_verbs_umem]] 把 GPU 显存（via `dma-buf` 或 `nvidia-peermem`）注册成 `wq_umem_id`，再把 `wq_umem_valid` 置 `1` 填进本命令，固件就会直接跨 PCIe 从 GPU 显存里拉取 GPU 核函数写好的 64B WQE！'

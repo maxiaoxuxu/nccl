@@ -975,6 +975,10 @@ N[1616] = dict(
         '其余 6 组为严格匹配系统 `libmlx5.so` 的完整结构体布局而保留。'
     ),
     life='条件编译（`defined(DOCA_VERBS_USE_MLX5DV_WRAPPER)`）ABI 结构，在栈上清零并填写所需槽位后传给 `mlx5dv_init_obj()`。',
+    sections={
+        'qp': '1. 队列类对象解包（QP / CQ / SRQ / RWQ）',
+        'dm': '2. 内存、地址句柄、保护域与 DevX 对象解包（DM / AH / PD / DEVX）',
+    },
     m={
         'qp': 'QP 解包输入/输出对（对应 `MLX5DV_OBJ_QP`）。',
         'qp.in': '输入的标准 `struct ibv_qp *` 指针。',

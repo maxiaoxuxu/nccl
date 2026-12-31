@@ -395,6 +395,14 @@ def _prof_descr(tid, ver, key=False, extra_what=''):
         m['netPlugin.id'] = '64 位插件与版本复合标识（`int64_t`：高 16 位对应 [[ncclProfilerNetType]]，低 16 位为描述符版本号）。'
         m['netPlugin.data'] = '指向底层网卡插件具体事件描述符的指针（`void*`，如 [[ncclProfilerNetIbDescr_v1_t]]* 或 [[ncclProfilerNetSockDescr_v1_t]]*）。'
 
+    sections = {'type': '1. 事件公共头（类型 / 父事件 / Rank）'}
+    if ver == 5:
+        sections['groupApi'] = '2. Host 侧 API 与核函数发射事件（v5 新增：GroupApi / CollApi / P2pApi / KernelLaunch）'
+    sections['coll'] = '3. 集合与点对点通信任务事件（Coll / P2p）' if ver == 5 else '2. 集合与点对点通信任务事件（Coll / P2p）'
+    sections['proxyOp'] = '4. Proxy 后台代理线程事件（ProxyOp / ProxyStep）' if ver == 5 else '3. Proxy 后台代理线程事件（ProxyOp / ProxyStep）'
+    if ver >= 3:
+        sections['kernelCh'] = '5. GPU 通道与底层网卡插件事件（KernelCh / NetPlugin）' if ver == 5 else '4. GPU 通道与底层网卡插件事件（KernelCh / NetPlugin）'
+
     N[tid] = dict(
         expect=f'ncclProfilerEventDescr_v{ver}_t',
         zh=f'Profiler 事件启动描述符（v{ver}）',
@@ -404,6 +412,7 @@ def _prof_descr(tid, ver, key=False, extra_what=''):
             f'每次 NCCL 进入一个需要剖析的区间时，都在栈上填好 `ncclProfilerEventDescr_v{ver}_t`（设好 `type`、`parentObj`、`rank` 和对应联合体分支）传给插件的 `startEvent()`。\n\n{extra_what}'
         ),
         life=f'在 `src/plugin/profiler.cc` 各 `ncclProfilerStart*Event()` 包装函数中临时构造并按指针传给 `startEvent()`。',
+        sections=sections,
         m=m,
     )
 

@@ -294,6 +294,14 @@ def _net_vtable(tid, ver, key=False, delta_note=''):
         m['finalize'] = 'v11 新增反初始化回调（`finalize(void* ctx)`）：按通信器粒度销毁 `init()` 创建的 `ctx` 上下文并释放资源。'
         m['setNetAttr'] = 'v11 新增运行时属性提示回调（`setNetAttr(void* ctx, ncclNetAttr_v11_t* netAttr)`）：向网络插件下发并发对端数、流数及集合算法/协议信息（[[ncclNetAttr_v11_t]]），供插件优化底层流控与路由！'
 
+    sections = {
+        'name': '1. 插件身份与设备探测（Init / Devices / Properties）',
+        'listen': '2. 跨机建连控制面（Listen / Connect / Accept）',
+        'regMr': '3. 内存注册管理（MR / DMA-BUF）',
+        'isend': '4. 异步数据面收发与轮询（Send / Recv / Flush / Test）',
+        'closeSend': '5. 连接回收与高级扩展（Close / Device卸载 / vNIC / 调优）',
+    }
+
     N[tid] = dict(
         expect=f'ncclNet_v{ver}_t',
         zh=f'点对点网络插件虚表（v{ver}）',
@@ -304,6 +312,7 @@ def _net_vtable(tid, ver, key=False, delta_note=''):
             f'都通过实现 `ncclNet_v*_t` 函数表接入第 11 章的 [[sendNetResources]] / [[recvNetResources]]。\n\n{delta_note}'
         ),
         life=f'由外部插件导出 `ncclNetPlugin_v{ver}` 符号，在 `src/plugin/net.cc` 中由 `getNcclNet_v{ver}` 加载并适配挂入 [[netPluginLib.ncclNet]]。',
+        sections=sections,
         m=m,
     )
 

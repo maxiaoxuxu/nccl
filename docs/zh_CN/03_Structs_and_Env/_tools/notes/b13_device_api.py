@@ -519,6 +519,11 @@ N[770] = dict(
         '- 想走 NVSwitch 硬件多播就调 `ptr.lsaMultimemPtr(comm)` 或 `ptr.multimemPtr(mmHandle)`！'
     ),
     life='作为 16 字节轻量值类型（2 个 64 位寄存器）广泛穿梭于 [[ncclSymkArgsHandler]] 与各对称集合核函数中。',
+    sections={
+        'ElementType': '1. 底层窗口与偏移字段（16 字节状态）',
+        'ncclSymPtr': '2. 构造、类型转换与指针步长算术重载',
+        'localPtr': '3. 设备端地址解引用（本地 / LSA 邻居 / 多播）',
+    },
     m={
         'ElementType': '公开元素类型别名（`using ElementType = T`），用于指针步长算术与模板萃取。',
         'window': '指向底层对称窗口元数据（[[ncclWindow_vidmem]]*，即 `ncclWindow_t`）的句柄。',

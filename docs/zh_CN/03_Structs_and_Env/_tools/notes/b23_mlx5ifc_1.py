@@ -923,7 +923,8 @@ N[1260] = dict(
 
 N[1261] = dict(
     expect='mlx5_ifc_cmd_hca_cap_bits',
-    zh='ConnectX 网卡通用硬件能力总表（`GENERAL_DEVICE` HCA Capabilities）',
+    zh='ConnectX 网卡通用硬件能力总表（GENERAL_DEVICE HCA Capabilities）',
+    key=True,
     brief='整本 `mlx5_ifc.h` 中最重要的一张“网卡体检总报告”（377 项位域，292 个有效能力字段 + 85 个硬件保留间隙）！C23 [[doca_verbs_device_attr.query_caps]] 直接发送 `QUERY_HCA_CAP(GENERAL_DEVICE)` 读取此表，涵盖 QP/CQ/SRQ/MKey 规模上限、WQE/CQE 尺寸、UAR 门铃页与 BlueFlame、RC/RoCE/Atomic 传输开关、PCIe 宽松排序、设备时钟以及流表/加密/虚拟化等全芯片能力！',
     what=(
         '可以把它类比为网卡界的 `cudaGetDeviceProperties()` + `CPUID` 大全。在 NCCL GDAKI（C16 + C23）的真实代码路径中，`doca_verbs_device_attr.cpp` 直接用 `DEVX_GET` 从这里抽取了 **7 个决定生死的硬件指标**：\n'

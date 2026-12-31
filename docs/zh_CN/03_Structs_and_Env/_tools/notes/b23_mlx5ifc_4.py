@@ -1102,6 +1102,7 @@ N[1502] = dict(
 N[1503] = dict(
     expect='mlx5_ifc_eqc_bits',
     zh='事件队列硬件上下文（Event Queue Context, EQC）',
+    key=True,
     brief='描述 ConnectX 网卡事件队列（EQ）的全部硬件参数：状态 `status`/`st`、溢出忽略 `oi`、深度 `log_eq_size`、绑定门铃页 `uar_page`、MSI-X 中断向量号 `intr` 及消费/生产者计数器！',
     what='EQ 是网卡向主机 CPU 发送异步通知（命令完成、CQ 中断、端口断链、页请求）的硬件环形队列，每条 EQ 绑定一个 MSI-X 中断向量 `intr`。',
     life='内嵌于 [[mlx5_ifc_create_eq_in_bits.eq_context_entry]]。',
@@ -1242,7 +1243,8 @@ N[1512] = dict(
 
 N[1513] = dict(
     expect='mlx5_ifc_umem_bits',
-    zh='★ 用户内存对象硬件上下文（UMEM —— GPU 显存队列直驱基石）',
+    zh='用户内存对象硬件上下文（UMEM —— GPU 显存队列直驱基石）',
+    key=True,
     brief='C23 [[doca_verbs_umem]] 注册 GPU 显存队列（SQ/CQ/SRQ/DBR）时内核驱动最终提交给 ConnectX 芯片的硬件页表描述！记录页大小 `log_page_size`、首页偏移 `page_offset`、页数 `num_of_mtt` 及紧跟其后的 [[mlx5_ifc_mtt_bits]] 物理页数组！',
     what='创建成功后由 [[mlx5_ifc_create_umem_out_bits]] 返回 `umem_id`，随后填进 `CREATE_CQ` / `CREATE_QP` / `CREATE_RMP` 的 `wq_umem_id` 与 `dbr_umem_id`，让网卡固件直接读写 GPU 显存里的控制队列！',
     life='内嵌于 [[mlx5_ifc_create_umem_in_bits.umem]]。',
@@ -1377,7 +1379,8 @@ N[1522] = dict(
 
 N[1523] = dict(
     expect='mlx5_ifc_wq_bits',
-    zh='★ 通用工作队列硬件上下文（Work Queue Context, WQ —— C23 SRQ/RMP 直驱核心）',
+    zh='通用工作队列硬件上下文（Work Queue Context, WQ —— C23 SRQ/RMP 直驱核心）',
+    key=True,
     brief='内嵌在 [[mlx5_ifc_rmpc_bits.wq]]（以及原生 SQ/RQ 上下文）中的 192 字节通用硬件工作队列描述符！C23 [[doca_verbs_srq.create_srq_obj]] 直接用 `DEVX_SET(wq, ...)` 在这里填齐链表/连续类型 `wq_type`、保护域 `pd`、步长/深度 `log_wq_stride`/`log_wq_sz` 以及 GPU 显存 `wq_umem_id`/`dbr_umem_id`！',
     what=(
         '相比 [[mlx5_ifc_qpc_bits]] 专管 RC/UD QP，本 `wq` 结构是 ConnectX 为现代模块化队列（RMP/SRQ、原生以太网 RQ/SQ、Striding RQ）设计的统一队列内核：'

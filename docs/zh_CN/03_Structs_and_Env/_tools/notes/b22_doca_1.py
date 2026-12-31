@@ -672,6 +672,12 @@ N[1213] = dict(
         '与 NCCL 的 `ncclResult_t`（7 项）相比，DOCA 错误码划分得更精细（32 项），可以精确区分显存/堆内存耗尽、不支持 DMA-BUF/UAR、连接重置、队列满/空、驱动 devx 失败以及设备致命异常等故障根因。'
     ),
     life='作为 `doca_gpu_*` 与 `doca_verbs_*` 全部主机函数的返回值类型。',
+    sections={
+        'DOCA_SUCCESS': '1. 常规结果与参数/内存错误（0–8）',
+        'DOCA_ERROR_TIME_OUT': '2. 超时、连接状态与并发锁错误（9–15）',
+        'DOCA_ERROR_NOT_FOUND': '3. 查无设备、驱动/系统底层与状态异常（16–22）',
+        'DOCA_ERROR_ALREADY_EXIST': '4. 队列容量、配置鉴权与致命硬件错误（23–31）',
+    },
     m={
         'DOCA_SUCCESS': '`0`：操作成功完成。',
         'DOCA_ERROR_UNKNOWN': '`1`：未知错误。',

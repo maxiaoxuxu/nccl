@@ -127,6 +127,13 @@
         }
       });
     }
+    var topBtn = $('top-btn');
+    if (topBtn) {
+      var syncTop = function () { topBtn.hidden = window.scrollY < 450; };
+      window.addEventListener('scroll', syncTop, { passive: true });
+      syncTop();
+      topBtn.addEventListener('click', function () { window.scrollTo({ top: 0, behavior: 'smooth' }); });
+    }
   }
 
   /* ==================== 多层跳转返回栈 ==================== */
@@ -224,7 +231,8 @@
   var indexByAnchor = {};
   var chById = {};
   var partById = {};
-  var chStats = {}; // chId -> { total, done, partial, todo }
+  var chStats = {}; // chId -> { total, done, todo }
+  var chPreview = {}; // chId -> top 3 struct names
 
   function buildMetaMaps() {
     if (!N.meta) return;
@@ -232,6 +240,7 @@
     (N.meta.chapters || []).forEach(function (ch) {
       chById[ch.id] = ch;
       chStats[ch.id] = { total: 0, done: 0, todo: 0 };
+      chPreview[ch.id] = [];
     });
     (N.meta.index || []).forEach(function (item) {
       // [anchor, name, kind, chId, briefPlain, zh, pending, file]
@@ -243,18 +252,28 @@
         if (rec.pending === 0 && (rec.brief || rec.zh)) st.done++;
         else st.todo++;
       }
+      if (chPreview[rec.ch] && chPreview[rec.ch].length < 3) {
+        chPreview[rec.ch].push(rec.n);
+      }
     });
   }
 
   function chapterBadgeHtml(chId) {
     var st = chStats[chId] || { total: 0, done: 0 };
-    if (st.total > 0 && st.done === st.total) return '<span class="badge badge-done">✅ 已完成 ' + st.done + '/' + st.total + '</span>';
-    if (st.done > 0) return '<span class="badge badge-part">🟡 已讲 ' + st.done + '/' + st.total + '</span>';
+    if (st.total > 0 && st.done === st.total) return '<span class="badge badge-info">' + st.total + ' 项</span>';
+    if (st.done > 0) return '<span class="badge badge-part">已讲 ' + st.done + '/' + st.total + '</span>';
     return '<span class="badge badge-todo">待编写 · ' + st.total + '</span>';
   }
 
   function scrollAndFlash(el) {
     if (!el) return;
+    // 若目标卡片处于收起状态，先自动展开
+    var hostCard = el.closest ? el.closest('section.card') : null;
+    if (hostCard && hostCard.classList.contains('is-folded')) {
+      hostCard.classList.remove('is-folded');
+      var fb = hostCard.querySelector('button.card-fold-btn');
+      if (fb) fb.textContent = '收起';
+    }
     // 若在折叠的分节内，先自动展开该分节
     if (el.classList.contains('sec-hidden') && el.dataset.sec) {
       var tbl = el.closest('table');
@@ -281,47 +300,62 @@
     if (!root || !N.meta) return;
     var totalTypes = N.meta.stats.types;
     var totalCards = N.meta.stats.cards;
-    var doneCards = 0;
-    var doneChapters = 0;
-    Object.keys(chStats).forEach(function (cid) {
-      doneCards += chStats[cid].done;
-      if (chStats[cid].total > 0 && chStats[cid].done === chStats[cid].total) doneChapters++;
-    });
     var envCount = (N.env || []).reduce(function (acc, g) { return acc + g.items.length; }, 0);
     var constCount = (N.consts && N.consts.rows) ? N.consts.rows.filter(function (r) { return r.name; }).length : 0;
-    var pct = Math.round((doneCards / Math.max(totalCards, 1)) * 1000) / 10;
+
+    var coreParts = { P1: 1, P2: 1, P3: 1, P4: 1 };
+    var advParts = { P5: 1, P6: 1 };
+    var coreCnt = 0, advCnt = 0, refCnt = 0;
+    (N.meta.chapters || []).forEach(function (ch) {
+      var n = (chStats[ch.id] && chStats[ch.id].total) || 0;
+      if (coreParts[ch.part]) coreCnt += n;
+      else if (advParts[ch.part]) advCnt += n;
+      else refCnt += n;
+    });
 
     var statsEl = $('home-stats');
     if (statsEl) {
       statsEl.innerHTML =
-        '<div class="stat-card"><div class="num">' + totalCards + '</div><div class="lbl">结构体/枚举/联合体卡片（源码共 ' + totalTypes + ' 处定义）</div>' +
-        '<div class="sub">已完成精讲 <b>' + doneCards + '</b> 张卡片（' + doneChapters + ' 章全部完成）</div>' +
-        '<div class="prog-bar"><i style="width:' + Math.max(pct, 2) + '%"></i></div></div>' +
-        '<div class="stat-card"><div class="num">' + envCount + ' / ' + envCount + '</div><div class="lbl">环境变量（20 个模块全覆盖）</div>' +
-        '<div class="sub">含源码宏默认值、定义位置与关联结构体跳转</div>' +
-        '<div class="prog-bar ok"><i style="width:100%"></i></div></div>' +
-        '<div class="stat-card"><div class="num">' + constCount + '</div><div class="lbl">关键核心常量（ConstsCore）</div>' +
-        '<div class="sub">解释 MAXCHANNELS=64、NCCL_STEPS=8 等基本盘宏</div>' +
-        '<div class="prog-bar ok"><i style="width:100%"></i></div></div>' +
-        '<div class="stat-card"><div class="num">7 篇 · 24 章</div><div class="lbl">按“由外到内”分层组织</div>' +
-        '<div class="sub">支持成员类型双向跳转、多层返回与全量检索</div></div>';
+        '<div class="stat-card"><div class="num">' + totalCards + '</div><div class="lbl">结构体 / 枚举 / 联合体卡片（源码 ' + totalTypes + ' 处）</div>' +
+        '<div class="sub">核心主线 <b>' + coreCnt + '</b> · 进阶专题 <b>' + advCnt + '</b> · 查阅附录 <b>' + refCnt + '</b></div></div>' +
+        '<div class="stat-card"><div class="num">' + envCount + '</div><div class="lbl">环境变量（20 个模块全覆盖）</div>' +
+        '<div class="sub">含源码宏默认值、排障用法与关联结构体跳转</div></div>' +
+        '<div class="stat-card"><div class="num">' + constCount + '</div><div class="lbl">基本盘核心常量（ConstsCore）</div>' +
+        '<div class="sub">MAXCHANNELS=64、NCCL_STEPS=8 等上限值字典</div></div>' +
+        '<div class="stat-card"><div class="num">7 篇 · 24 章</div><div class="lbl">由外到内分层 · 100% 精讲闭环</div>' +
+        '<div class="sub">大章默认聚焦重点，支持跨章双向跳转与原路返回</div></div>';
     }
+
+    var tiers = [
+      { cls: '', title: '🟢 第一阶段 · 核心主线（第 1–4 篇，共 14 章）', desc: '建议初学者按顺序精读：覆盖对外 API、通信器总控、拓扑建图、入队调度、GPU 核函数与网络传输', parts: ['P1', 'P2', 'P3', 'P4'] },
+      { cls: 'tier-adv', title: '🔵 第二阶段 · 进阶与扩展（第 5–6 篇，共 5 章）', desc: '按需选读：NCCL 2.28 新特性 Device API / 对称内存、GPU 发起网络 GIN、RAS 可靠性与插件 ABI', parts: ['P5', 'P6'] },
+      { cls: 'tier-ref', title: '📚 第三阶段 · 工具与硬件字典（第 7 篇，共 5 章）', desc: '当工具书按需查阅，不用从头背诵：通用工具、IB Verbs、NVTX3、DOCA GPUNetIO 与 mlx5 硬件位域手册', parts: ['P7'], isRef: true }
+    ];
 
     var mapEl = $('chapter-map');
     if (mapEl) {
       var html = '';
-      N.meta.parts.forEach(function (part) {
-        var chs = N.meta.chapters.filter(function (c) { return c.part === part.id; });
-        html += '<section class="part-block"><h3>' + esc(part.title) + '</h3><div class="ch-grid">';
-        chs.forEach(function (ch) {
-          var st = chStats[ch.id] || { total: 0, done: 0 };
-          html += '<a class="ch-tile" href="structs.html#ch=' + ch.id + '">' +
-            '<div class="ch-top"><span class="ch-id">' + ch.id + '</span>' + chapterBadgeHtml(ch.id) + '</div>' +
-            '<div class="ch-name">' + esc(ch.title) + '</div>' +
-            '<div class="ch-meta"><span>' + st.total + ' 个类型 · ' + ch.files.length + ' 个源码文件</span><span>进入 →</span></div>' +
-            '</a>';
+      tiers.forEach(function (tier) {
+        html += '<div class="tier-group"><div class="tier-banner ' + tier.cls + '"><b>' + esc(tier.title) + '</b><span>' + esc(tier.desc) + '</span></div>';
+        tier.parts.forEach(function (pid) {
+          var part = partById[pid];
+          if (!part) return;
+          var chs = N.meta.chapters.filter(function (c) { return c.part === pid; });
+          var pTotal = chs.reduce(function (s, c) { return s + ((chStats[c.id] && chStats[c.id].total) || 0); }, 0);
+          html += '<section class="part-block' + (tier.isRef ? ' part-ref' : '') + '"><h3><span>' + esc(part.title) + '</span><span class="part-sub">' + chs.length + ' 章 · 共 ' + pTotal + ' 个类型</span></h3><div class="ch-grid">';
+          chs.forEach(function (ch) {
+            var st = chStats[ch.id] || { total: 0 };
+            var prev = (chPreview[ch.id] || []).join(' · ');
+            html += '<a class="ch-tile" href="structs.html#ch=' + ch.id + '">' +
+              '<div class="ch-top"><span class="ch-id">' + ch.id + '</span>' + chapterBadgeHtml(ch.id) + '</div>' +
+              '<div class="ch-name">' + esc(ch.title) + '</div>' +
+              (prev ? '<div class="ch-preview" title="本章主角预览：' + esc(prev) + '">主角：' + esc(prev) + '</div>' : '') +
+              '<div class="ch-meta"><span>' + ch.files.length + ' 个源码文件' + (st.total > 45 ? ' · 默认聚焦重点' : '') + '</span><span>进入 →</span></div>' +
+              '</a>';
+          });
+          html += '</div></section>';
         });
-        html += '</div></section>';
+        html += '</div>';
       });
       mapEl.innerHTML = html;
     }
@@ -334,9 +368,12 @@
 
     loadStack();
     var currentView = 'C01'; // 'C01'..'C24' or 'ConstsCore'
-    var onlyWritten = false;
+    var onlyKey = false;
+    var hideCopies = true;
+    var allFolded = false;
     var warmStarted = false;
     var warmDone = false;
+    var spyObserver = null;
 
     var navStructs = $('nav-structs');
     var navConsts = $('nav-consts');
@@ -366,27 +403,60 @@
         html += '<div class="side-part"><div class="side-part-title">' + esc(part.title) + '</div>';
         chs.forEach(function (ch) {
           var st = chStats[ch.id] || { total: 0, done: 0 };
-          var mark = (st.total > 0 && st.done === st.total) ? '✅' : (st.done > 0 ? '🟡' : '');
           var isOn = currentView === ch.id;
           html += '<button type="button" class="side-ch' + (isOn ? ' on' : '') + '" data-ch="' + ch.id + '">' +
             '<span><span class="ch-code">' + ch.id + '</span>' + esc(ch.title) + '</span>' +
-            '<span class="ch-cnt">' + mark + ' ' + st.total + '</span></button>';
+            '<span class="ch-cnt">' + st.total + '</span></button>';
           if (isOn && N.chapters[ch.id]) {
+            var list = N.chapters[ch.id];
+            var keyCards = list.filter(function (c) { return c.key && !c.copyOf; });
+            var otherCards = list.filter(function (c) { return !(c.key && !c.copyOf) && (!hideCopies || !c.copyOf); });
             html += '<div class="side-subcards">';
-            N.chapters[ch.id].forEach(function (c) {
-              if (onlyWritten && !c.written) return;
-              var subTip = c.n + (c.zh ? ' — ' + c.zh : '');
-              html += '<a href="#' + esc(c.a) + '" class="' + (c.key ? 'key-item' : '') + '" data-subjump="' + esc(c.a) + '" title="' + esc(subTip) + '">' +
-                '<span>' + (c.key ? '★ ' : '') + esc(c.n) + '</span>' +
-                (c.zh ? '<span class="sub-zh">' + esc(c.zh) + '</span>' : '') +
-                '</a>';
-            });
+            if (keyCards.length) {
+              html += '<div class="side-sub-label">★ 本章重点（' + keyCards.length + '）</div>';
+              keyCards.forEach(function (c) {
+                var subTip = c.n + (c.zh ? ' — ' + c.zh : '');
+                html += '<a href="#' + esc(c.a) + '" class="key-item" data-subjump="' + esc(c.a) + '" title="' + esc(subTip) + '">' +
+                  '<span>★ ' + esc(c.n) + '</span>' +
+                  (c.zh ? '<span class="sub-zh">' + esc(c.zh) + '</span>' : '') +
+                  '</a>';
+              });
+            }
+            if (otherCards.length) {
+              if (keyCards.length) html += '<div class="side-sub-label">辅助 / 内部类型（' + otherCards.length + '）</div>';
+              otherCards.forEach(function (c) {
+                var subTip = c.n + (c.zh ? ' — ' + c.zh : '');
+                html += '<a href="#' + esc(c.a) + '" data-subjump="' + esc(c.a) + '" title="' + esc(subTip) + '">' +
+                  '<span>' + esc(c.n) + '</span>' +
+                  (c.zh ? '<span class="sub-zh">' + esc(c.zh) + '</span>' : '') +
+                  '</a>';
+              });
+            }
             html += '</div>';
           }
         });
         html += '</div>';
       });
       sideList.innerHTML = html;
+    }
+
+    function setupScrollSpy() {
+      if (spyObserver) { spyObserver.disconnect(); spyObserver = null; }
+      if (typeof IntersectionObserver === 'undefined') return;
+      var cards = root.querySelectorAll('section.card[id]');
+      if (!cards.length) return;
+      spyObserver = new IntersectionObserver(function (entries) {
+        for (var i = 0; i < entries.length; i++) {
+          if (entries[i].isIntersecting) {
+            var id = entries[i].target.id;
+            sideList.querySelectorAll('.side-subcards a.active').forEach(function (a) { a.classList.remove('active'); });
+            var active = sideList.querySelector('.side-subcards a[data-subjump="' + id + '"]');
+            if (active) active.classList.add('active');
+            break;
+          }
+        }
+      }, { rootMargin: '-18% 0px -70% 0px', threshold: 0 });
+      cards.forEach(function (el) { spyObserver.observe(el); });
     }
 
     sideList.addEventListener('click', function (ev) {
@@ -417,11 +487,12 @@
     /* ---- 渲染 ConstsCore 常量表视图 ---- */
     function renderConstsView() {
       currentView = 'ConstsCore';
+      if (spyObserver) { spyObserver.disconnect(); spyObserver = null; }
       renderSidebar();
       var C = N.consts || { brief: '', analogy: '', rows: [] };
       var h = '<div class="ch-header">' +
         '<div class="crumb">基础必备 · 关键宏常量</div>' +
-        '<h1><span class="kind k-const">macro</span> 关键常量表（ConstsCore） <span class="badge badge-done">✅ 43 项已核对源码</span></h1>' +
+        '<h1><span class="kind k-const">macro</span> 关键常量表（ConstsCore） <span class="badge badge-info">43 项已核对源码</span></h1>' +
         '<div class="ch-intro"><p>' + esc(C.brief) + '</p>' +
         (C.analogy ? '<div class="note ana"><span class="ntitle">🧠 通俗类比</span>' + esc(C.analogy) + '</div>' : '') +
         '</div></div>';
@@ -449,19 +520,22 @@
     function renderCard(c) {
       var isCopy = !!c.copyOf;
       var statusBadge = (c.written && c.pending === 0)
-        ? '<span class="badge badge-done">✅ 已精讲</span>'
-        : (c.written ? '<span class="badge badge-part">🟡 缺 ' + c.pending + ' 项</span>' : '<span class="badge badge-todo">⏳ 待精讲</span>');
-      var h = '<section class="card' + (c.key ? ' is-key' : '') + '" id="' + esc(c.a) + '">';
+        ? ''
+        : (c.written ? '<span class="badge badge-part">缺 ' + c.pending + ' 项</span>' : '<span class="badge badge-todo">待精讲</span>');
+      var h = '<section class="card' + (c.key && !isCopy ? ' is-key' : '') + (allFolded ? ' is-folded' : '') + '" id="' + esc(c.a) + '">';
       h += '<div class="card-head">' +
         '<span class="kind k-' + esc(c.k) + '">' + esc(c.k) + '</span>' +
         '<h2>' + esc(c.n) + '</h2>' +
         (c.zh ? '<span class="zh-name">' + esc(c.zh) + '</span>' : '') +
         (c.alias ? '<span class="alias">typedef ' + esc(c.alias) + '</span>' : '') +
-        (c.key ? '<span class="badge badge-key">★ 本章重点</span>' : '') +
+        (c.key && !isCopy ? '<span class="badge badge-key">★ 本章重点</span>' : '') +
         (isCopy ? '<span class="badge badge-copy">📋 副本</span>' : '') +
         statusBadge +
-        '<a class="perma" href="#' + esc(c.a) + '" title="复制/定位此卡片锚点">#</a>' +
-        '<span class="file-loc">' + esc(c.file) + ':' + c.line + '-' + c.end + '</span>' +
+        '<span class="card-head-right">' +
+          '<a class="perma" href="#' + esc(c.a) + '" title="复制/定位此卡片锚点">#</a>' +
+          '<span class="file-loc">' + esc(c.file) + ':' + c.line + '-' + c.end + '</span>' +
+          '<button type="button" class="card-fold-btn" title="收起或展开此卡片">' + (allFolded ? '展开' : '收起') + '</button>' +
+        '</span>' +
         '</div>';
 
       // 额外元信息条（模板、条件编译、函数内局部定义、副本关系）
@@ -502,15 +576,19 @@
             }).join('') + '</div>';
         }
         if (byList.length) {
-          // 去重保留前 24 条并在多于 24 条时折叠
-          var showBy = byList.slice(0, 24);
+          var initBy = 8;
           h += '<div class="chips"><span class="lab">📌 被这些结构体引用（' + byList.length + ' 处）：</span>' +
-            showBy.map(function (b) {
-              // b = [srcAnchor, srcRowId, "srcName.member"]
+            byList.slice(0, initBy).map(function (b) {
               return '<a class="chip-link by tref" href="#' + esc(b[1]) + '" data-from="' + esc(c.a) + '" title="跳到引用处 ' + esc(b[2]) + '">' + esc(b[2]) + '</a>';
-            }).join('') +
-            (byList.length > 24 ? '<span style="color:var(--text-3);font-size:.78rem">… 共 ' + byList.length + ' 处</span>' : '') +
-            '</div>';
+            }).join('');
+          if (byList.length > initBy) {
+            h += '<span class="by-extra" hidden>' +
+              byList.slice(initBy).map(function (b) {
+                return '<a class="chip-link by tref" href="#' + esc(b[1]) + '" data-from="' + esc(c.a) + '" title="跳到引用处 ' + esc(b[2]) + '">' + esc(b[2]) + '</a>';
+              }).join('') +
+              '</span><button type="button" class="by-more-btn" data-more="' + (byList.length - initBy) + '">+ 展开其余 ' + (byList.length - initBy) + ' 处</button>';
+          }
+          h += '</div>';
         }
         h += '</div>';
       }
@@ -595,11 +673,17 @@
       currentView = chId;
       var ch = chById[chId];
       var cards = N.chapters[chId] || [];
+      var keyCnt = cards.filter(function (c) { return c.key && !c.copyOf; }).length;
+      var copyCnt = cards.filter(function (c) { return !!c.copyOf; }).length;
+      if (keyCnt === 0) onlyKey = false;
       renderSidebar();
       var part = partById[ch.part];
-      var st = chStats[chId] || { total: cards.length, done: 0 };
 
-      var visible = onlyWritten ? cards.filter(function (c) { return c.written; }) : cards;
+      var visible = cards.filter(function (c) {
+        if (hideCopies && c.copyOf) return false;
+        if (onlyKey && !(c.key && !c.copyOf)) return false;
+        return true;
+      });
       var chIdx = N.meta.chapters.findIndex(function (x) { return x.id === chId; });
       var prevCh = chIdx > 0 ? N.meta.chapters[chIdx - 1] : null;
       var nextCh = chIdx < N.meta.chapters.length - 1 ? N.meta.chapters[chIdx + 1] : null;
@@ -607,15 +691,17 @@
       var h = '<div class="ch-header">' +
         '<div class="crumb">' + esc(part ? part.title : '') + ' · ' + esc(chId) + '</div>' +
         '<h1><span>' + esc(ch.title) + '</span>' + chapterBadgeHtml(chId) + '</h1>' +
-        (ch.intro ? '<div class="ch-intro">' + ch.intro + '</div>' : '<div class="ch-intro"><p style="color:var(--text-3)">本章导读与详细解释尚未编写，下方已列出源码提取的完整结构体与成员清单，所有类型跳转均已就绪。</p></div>') +
+        (ch.intro ? '<div class="ch-intro">' + ch.intro + '</div>' : '') +
         '<div class="ch-toolbar">' +
           '<div class="left">' +
             '<span style="font-size:.82rem;color:var(--text-3)">显示 <b>' + visible.length + '</b> / ' + cards.length + ' 张卡片</span>' +
-            (st.done > 0 && st.done < st.total ? '<button type="button" class="pill-btn' + (onlyWritten ? ' on' : '') + '" id="filter-written">只看已精讲（' + st.done + '）</button>' : '') +
+            (keyCnt > 0 && keyCnt < cards.length ? '<button type="button" class="pill-btn' + (onlyKey ? ' on' : '') + '" id="filter-key">★ 只看本章重点（' + keyCnt + '）</button>' : '') +
+            (copyCnt > 0 ? '<button type="button" class="pill-btn' + (hideCopies ? ' on' : '') + '" id="filter-copies">' + (hideCopies ? '已隐藏重复副本（' + copyCnt + '）' : '显示重复副本（' + copyCnt + '）') + '</button>' : '') +
+            (visible.length >= 2 ? '<button type="button" class="pill-btn" id="fold-all-cards">' + (allFolded ? '展开全部卡片' : '收起全部卡片') + '</button>' : '') +
           '</div>' +
           '<div class="right">' +
-            (prevCh ? '<button type="button" class="pill-btn" data-navch="' + prevCh.id + '">← 上一章 ' + prevCh.id + '</button>' : '') +
-            (nextCh ? '<button type="button" class="pill-btn" data-navch="' + nextCh.id + '">下一章 ' + nextCh.id + ' →</button>' : '') +
+            (prevCh ? '<button type="button" class="pill-btn" data-navch="' + prevCh.id + '">← ' + prevCh.id + '</button>' : '') +
+            (nextCh ? '<button type="button" class="pill-btn" data-navch="' + nextCh.id + '">' + nextCh.id + ' →</button>' : '') +
           '</div>' +
         '</div></div>';
 
@@ -624,12 +710,33 @@
       } else {
         visible.forEach(function (c) { h += renderCard(c); });
       }
-      root.innerHTML = h;
 
-      var fw = $('filter-written');
-      if (fw) fw.addEventListener('click', function () { onlyWritten = !onlyWritten; renderChapter(chId); });
+      var hiddenCnt = cards.length - visible.length;
+      if (hiddenCnt > 0) {
+        h += '<div class="ch-more-banner">' +
+          '<div class="msg">当前优先展示本章 <b>' + visible.length + '</b> 张核心卡片，已折叠其余 <b>' + hiddenCnt + '</b> 张辅助/底层' + (copyCnt && hideCopies ? '或副本' : '') + '卡片（也可在左侧目录或按 <kbd>/</kbd> 直接搜索任意类型）。</div>' +
+          '<button type="button" class="btn-secondary" id="expand-all-ch">展开本章全部 ' + cards.length + ' 张卡片</button>' +
+          '</div>';
+      }
+
+      h += '<div class="ch-footer-nav">' +
+        (prevCh ? '<button type="button" class="btn-secondary" data-navch="' + prevCh.id + '">← 上一章：' + prevCh.id + ' ' + esc(prevCh.title) + '</button>' : '<span></span>') +
+        (nextCh ? '<button type="button" class="btn-primary" data-navch="' + nextCh.id + '">下一章：' + nextCh.id + ' ' + esc(nextCh.title) + ' →</button>' : '<a class="btn-secondary" href="env.html">去查阅 207 个环境变量 →</a>') +
+        '</div>';
+
+      root.innerHTML = h;
+      setupScrollSpy();
+
+      var fk = $('filter-key');
+      if (fk) fk.addEventListener('click', function () { onlyKey = !onlyKey; renderChapter(chId); });
+      var fc = $('filter-copies');
+      if (fc) fc.addEventListener('click', function () { hideCopies = !hideCopies; renderChapter(chId); });
+      var fa = $('fold-all-cards');
+      if (fa) fa.addEventListener('click', function () { allFolded = !allFolded; renderChapter(chId); });
+      var ea = $('expand-all-ch');
+      if (ea) ea.addEventListener('click', function () { onlyKey = false; hideCopies = false; renderChapter(chId); });
       var rf = $('reset-filter');
-      if (rf) rf.addEventListener('click', function () { onlyWritten = false; renderChapter(chId); });
+      if (rf) rf.addEventListener('click', function () { onlyKey = false; hideCopies = false; renderChapter(chId); });
       root.querySelectorAll('button[data-navch]').forEach(function (b) {
         b.addEventListener('click', function () { navigateTo('#ch=' + b.dataset.navch, true); });
       });
@@ -679,8 +786,31 @@
       return { page: 'structs.html', hash: '#' + fromId, ch: currentView, label: label };
     }
 
-    /* ---- 主内容区事件委托（折叠、双向跳转、结构树） ---- */
+    /* ---- 主内容区事件委托（折叠、反向引用展开、双向跳转、结构树） ---- */
     root.addEventListener('click', function (ev) {
+      // 0) 折叠/展开单张卡片
+      var foldBtn = ev.target.closest('button.card-fold-btn');
+      if (foldBtn) {
+        var cardEl = foldBtn.closest('section.card');
+        if (cardEl) {
+          var folded = cardEl.classList.toggle('is-folded');
+          foldBtn.textContent = folded ? '展开' : '收起';
+        }
+        return;
+      }
+
+      // 0.5) 展开/收起更多反向引用芯片
+      var byMore = ev.target.closest('button.by-more-btn');
+      if (byMore) {
+        var extra = byMore.previousElementSibling;
+        if (extra && extra.classList.contains('by-extra')) {
+          var opening = extra.hidden;
+          extra.hidden = !opening;
+          byMore.textContent = opening ? '收起' : '+ 展开其余 ' + byMore.dataset.more + ' 处';
+        }
+        return;
+      }
+
       // 1) 折叠单个分节
       var secRow = ev.target.closest('tr.sec-row');
       if (secRow) {
@@ -763,7 +893,7 @@
       });
     }, true);
 
-    /* ---- 路由导航（支持跨章自动加载） ---- */
+    /* ---- 路由导航（支持跨章自动加载与大章智能聚焦） ---- */
     var navSeq = 0;
     function navigateTo(rawHash, updateUrl) {
       var seq = ++navSeq;
@@ -788,8 +918,14 @@
       if (hash.indexOf('ch=') === 0) {
         var chId = hash.slice(3);
         if (!chById[chId]) chId = 'C01';
-        loadChapter(chId).then(function () {
+        loadChapter(chId).then(function (cards) {
           if (seq !== navSeq) return;
+          var hasKeys = cards.some(function (c) { return c.key && !c.copyOf; });
+          var hasCopies = cards.some(function (c) { return !!c.copyOf; });
+          // 大章节（>45 张）默认先聚焦本章重点，避免刷屏压迫；小章节默认展开全部
+          onlyKey = cards.length > 45 && hasKeys;
+          hideCopies = hasCopies;
+          allFolded = false;
           renderChapter(chId);
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }).catch(function (err) {
@@ -802,7 +938,6 @@
       var cardAnchor = hash.indexOf('--') > 0 ? hash.split('--')[0] : hash;
       var rec = indexByAnchor[cardAnchor];
       if (!rec) {
-        // 尝试按名字匹配
         var found = (N.meta.index || []).find(function (x) { return x[1] === cardAnchor; });
         if (found) {
           rec = indexByAnchor[found[0]];
@@ -810,16 +945,26 @@
         }
       }
       if (!rec) {
-        loadChapter('C01').then(function () { renderChapter('C01'); });
+        loadChapter('C01').then(function () { onlyKey = false; renderChapter('C01'); });
         return;
       }
 
-      // 如果目标卡片尚未精讲且当前开启了“只看已精讲”，自动关闭筛选以免跳不到
-      if (onlyWritten && rec.pending > 0 && !rec.brief) onlyWritten = false;
-
-      loadChapter(rec.ch).then(function () {
+      loadChapter(rec.ch).then(function (cards) {
         if (seq !== navSeq) return;
-        if (currentView !== rec.ch) renderChapter(rec.ch);
+        var targetCard = cards.find(function (c) { return c.a === rec.a; });
+        var needRerender = (currentView !== rec.ch);
+        if (currentView !== rec.ch) {
+          var hasKeys = cards.some(function (c) { return c.key && !c.copyOf; });
+          onlyKey = cards.length > 45 && hasKeys;
+          hideCopies = cards.some(function (c) { return !!c.copyOf; });
+          allFolded = false;
+        }
+        // 若直接跳到非重点或副本卡片，自动放开对应筛选，确保 100% 能跳到目标
+        if (targetCard) {
+          if (onlyKey && !(targetCard.key && !targetCard.copyOf)) { onlyKey = false; needRerender = true; }
+          if (hideCopies && targetCard.copyOf) { hideCopies = false; needRerender = true; }
+        }
+        if (needRerender) renderChapter(rec.ch);
         var el = $(hash) || $(rec.a);
         scrollAndFlash(el);
       }).catch(function (err) {
