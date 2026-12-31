@@ -1,5 +1,12 @@
 # NCCL
 
+> 📖 **NCCL 2.28.9 源码分析在线阅读（点一下直接打开，不用记路径）**
+> - 🌐 **在线总览首页（推荐）**：https://maxiaoxuxu.github.io/nccl/
+> - 🧱 **全部结构体（1,464 张卡片，支持跨章双向跳转）**：https://maxiaoxuxu.github.io/nccl/zh_CN/03_Structs_and_Env/structs.html
+> - ⚙️ **207 个环境变量速查**：https://maxiaoxuxu.github.io/nccl/zh_CN/03_Structs_and_Env/env.html
+> - 📏 **43 个核心常量表**：https://maxiaoxuxu.github.io/nccl/zh_CN/03_Structs_and_Env/structs.html#ConstsCore
+> - 📝 **专题源码笔记**：[01 Copy Engine Collectives](docs/zh_CN/01_Copy_Engine_Collectives.md) · [02 TaskAppend](docs/zh_CN/02_TaskAppend.md)
+
 Optimized primitives for inter-GPU communication.
 
 ## Introduction
