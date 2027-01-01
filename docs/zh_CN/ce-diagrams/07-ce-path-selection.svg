@@ -116,7 +116,7 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC","WenQuanYi Z
 <text x="631" y="984" class="tealHead" text-anchor="start">GPU 点对点连接 ｜核对本笔发送</text>
 <rect x="626" y="994" width="417" height="28" rx="5" fill="#b8e9d7" stroke="#67a996" stroke-width="1"/>
 <text x="631" y="1013" class="ceFlag" text-anchor="start">① NCCL_P2P_USE_CUDA_MEMCPY=1</text>
-<text x="631" y="1038" class="body" text-anchor="start">② intermediateRank == -1，连接成功且用写模式</text>
+<text x="631" y="1038" class="body" text-anchor="start">② intermediateRank == -1，同机 SHM 可用且为写模式</text>
 <text x="631" y="1063" class="body" text-anchor="start">③ 本笔协议为 NCCL_PROTO_SIMPLE</text>
 <text x="631" y="1088" class="small" text-anchor="start">addP2pToPlan() 使用消息长度和协议缓冲区选协议。</text>
 <text x="631" y="1113" class="small" text-anchor="start">拓扑默认选读模式时，可用 NCCL_P2P_READ_ENABLE=0。</text>

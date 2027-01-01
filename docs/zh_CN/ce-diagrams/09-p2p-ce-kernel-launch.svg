@@ -29,7 +29,7 @@ text{font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;f
 <rect x="123" y="374" width="914" height="101" rx="12" fill="#ffffff" stroke="#b2c5dc" stroke-width="1.4"/>
 <text x="140" y="401" class="head">持有工作描述和当前设备，进入 ncclLaunchKernel()</text>
 <text x="140" y="427" class="body">cudaSetDevice(comm-&gt;cudaDev)，uploadWork() 准备 ncclDevWorkP2p。</text>
-<text x="140" y="449" class="body">grid.x = 有工作的通道数，block.x = plan-&gt;threadPerBlock，stream 取自计划。</text>
+<text x="140" y="449" class="body">grid.x = 有工作的通道数，block.x = plan-&gt;threadPerBlock，stream 取自 planner-&gt;streams。</text>
 <path d="M580 475L580 495" stroke="#486783" stroke-width="2.3" marker-end="url(#a)"/>
 <rect x="123" y="496" width="914" height="91" rx="12" fill="#ffffff" stroke="#b2c5dc" stroke-width="1.4"/>
 <text x="140" y="523" class="head">获取 CUDA 驱动函数句柄</text>

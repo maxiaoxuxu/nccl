@@ -13,7 +13,7 @@
 <g transform="translate(0 130)">
 <rect x="36" y="113" width="1128" height="123" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
 <text x="53" y="143" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">ncclAlltoAll() → ncclEnqueueCheck()</text>
-<text x="53" y="172" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">collectives.cc:96 把 sendbuff、recvbuff、count=2、datatype=ncclInt32、comm、stream 写到 ncclInfo。</text>
+<text x="53" y="172" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">collectives.cc:101–104 把 sendbuff、recvbuff、count=2、datatype=ncclInt32、comm、stream 写到 ncclInfo。</text>
 <text x="53" y="199" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">enqueue.cc:2620 检查通信器和参数，再调用 taskAppend(comm, &amp;info)。</text>
 <path d="M600 237V262" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <rect x="36" y="263" width="1128" height="122" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
@@ -71,7 +71,7 @@
 <text x="53" y="1525" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">ncclLaunchCeColl() 调用 ncclCeAlltoAll(comm, args, stream)</text>
 <text x="53" y="1554" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">args-&gt;func 为 ncclFuncAlltoAll，进入 ncclCeAlltoAll()。先提交就绪同步，再构造复制清单。</text>
 <text x="53" y="1581" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">args-&gt;nElts × args-&gt;eltSize = 2 元素 × 4 B/元素 = 8 B，即每对源和目标之间的一段数据。</text>
-<text x="53" y="1608" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">具体的 GPU 地址和 8 B 的去向见图 3。</text>
+<text x="53" y="1608" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">具体的 GPU 地址和 8 B 去向见图 3；doLaunches() 的保序与多卡屏障展开见图 10、图 11。</text>
 </g>
 </g>
 </svg>

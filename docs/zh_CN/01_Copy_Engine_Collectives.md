@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | **方式 1 · 零线程块集合复制** | 整次集合调用通过准入，`ceCollTaskAppend()` → `ncclLaunchCeColl()`。 | `ncclCeLaunchBatchOps()` 提交 CUDA 复制。复制引擎将应用发送段写入对端应用接收段，这个集合计划使用流操作同步。 |
 | **方式 2 · GPU 点对点传输，复制引擎跨卡搬** | 已选 `p2pTransport`，启用点对点复制，采用支持复制的写连接，并使用 `NCCL_PROTO_SIMPLE`。 | 发送内核填本卡 `ceDevBuff`，`p2pSendProxyProgress()` 调 CUDA 复制到对端协议槽 `recvFifo`，接收内核再写应用 `recvbuff`。本例的跨卡链路是 NVLink。 |
-| **方式 3 · GPU 点对点传输，GPU 内核跨卡搬** | 已选 `p2pTransport`，复制开关关闭，或本笔选用低延迟协议 `NCCL_PROTO_LL`。 | GPU 内核读写对端显存，本例经 NVLink 搬运。以普通 Simple 写连接为例，发送内核直接写对端协议槽，接收内核再写应用 `recvbuff`。 |
+| **方式 3 · GPU 点对点传输，GPU 内核跨卡搬** | 已选 `p2pTransport`，复制开关关闭，或本笔选用非 Simple 协议（逐对端路径下的 `NCCL_PROTO_LL`，或常规集合下的 `NCCL_PROTO_LL`/`NCCL_PROTO_LL128`）。 | GPU 内核读写对端显存，本例经 NVLink 搬运。以普通 Simple 写连接为例，发送内核直接写对端协议槽，接收内核再写应用 `recvbuff`。 |
 | **网络分支 · 网卡 RDMA** | 已选 `netTransport`，且本例选用内置 InfiniBand 或 RoCE 后端。 | 网络代理走 `sendProxyProgress() → ncclNet->isend() → ncclIbIsend()`，由后端向网卡提交 RDMA 写请求。 |
 
 **`NCCL_P2P_USE_CUDA_MEMCPY=1` 对应方式 2。 `NCCL_CTA_POLICY_ZERO` 是方式 1 的条件之一。** 后者可通过 `config.CTAPolicy = NCCL_CTA_POLICY_ZERO` 或环境变量 `NCCL_CTA_POLICY=2` 设置。两种开关分别在[集合复制的准入](#figure-ce-eligibility)和[点对点复制的条件](#p2p-ce-conditions)中展开。 [配置值](../../src/nccl.h.in#L63-L66) · [环境变量覆盖](../../src/init.cc#L1745-L1750) · [集合分支](../../src/enqueue.cc#L2573-L2589) · [点对点回调开关](../../src/transport/p2p.cc#L1127-L1144)
@@ -30,6 +30,7 @@
 | --- | --- |
 | 一次集合怎么同时包含机内与跨机发送 | [第 1.3 节的两机四卡 `AlltoAll` 和 `Scatter`](#mixed-node-p2p-copy-engine) |
 | 方式 1 的条件、窗口注册、实际复制 | [第 2 节 · 零线程块集合复制](#ce-collective-path) |
+| 方式 1 与隐式保序、同进程多卡屏障的交互 | [第 2.8 节 · 进阶调度交互](#ce-advanced-launch-interactions) |
 | 方式 2 的开关、GPU 内核和 CPU 代理 | [第 3 节 · 点对点复制引擎](#p2p-ce-path) |
 | 方式 3 如何用 GPU 内核跨卡搬运 | [第 4 节 · 常规 GPU 点对点传输](#p2p-sm-vs-ce) |
 | 跨机 RDMA 由谁提交 | [第 5 节 · `netTransport` 网络分支](#p2p-net-rdma-selection) |
@@ -57,7 +58,7 @@
 | `AlltoAll` | 针对每个 rank `r` 添加一项发送和一项接收。发送按目标 `r` 取 `sendbuff` 的一段，接收按来源 `r` 写 `recvbuff` 的一段。两个缓冲区上的段起点偏移都是 `r * count * ncclTypeSize(datatype)`。循环也包含本 rank。 |
 | `Gather` | 每个 rank 添加一项发往 `root` 的发送任务。`root` 按来源 rank 添加接收任务。 |
 | `Scatter` | `root` 按目标 rank 添加发送任务。每个 rank 添加一项从 `root` 接收的任务。 |
-| 其他集合操作，例如 `AllGather`、`Broadcast`、`AllReduce`、`ReduceScatter` | 调用 `collTaskAppend()`，保留原操作种类并存入 `planner->collSorter`，由后续的集合通信调度处理。 |
+| 其他集合操作，例如 `AllGather`、`Broadcast`、`AllReduce`、`ReduceScatter` | 调用 `collTaskAppend()`，保留原操作种类并存入 `planner->collSorter`。后续在 `ncclPrepareTasks()` 中，若 `comm->symmetricSupport` 为真且缓冲区带 `NCCL_WIN_COLL_SYMMETRIC`，符合条件的操作会先由 `ncclMakeSymmetricTaskList()` 分流至对称 GPU 内核队列 `collSymTaskQueue`；其余任务才进入常规集合调度。 |
 
 **四卡 `AlltoAll` 算例。** 假设每个 rank 的参数都合法，且各 rank 的通信器策略均为 `NCCL_CTA_POLICY_DEFAULT`。第 2580 行的策略等式为假，rank 1 循环到 `r=3` 时，`p2pTaskAppend()` 分别登记「把本地发送槽 `[3]` 交给 rank 3」和「把 rank 3 发来的数据写入本地接收槽 `[3]`」。四卡下每个 rank 共登记四项发送和四项接收。这些 `ncclTaskP2p` 进入 `planner->peers[r]` 的发送或接收队列，后续由 `scheduleP2pTasksToPlan()` 组装计划。应用仍然只调用一次 `ncclAlltoAll()`。其中发给本 rank 的工作属于本卡复制，设备侧的 `isCopy` 分支单独处理。 [本卡复制判定](../../src/device/sendrecv.h#L139-L158) · [策略宏](../../src/nccl.h.in#L62-L67) · [分支条件与任务参数](../../src/enqueue.cc#L2573-L2612) · [点对点任务入队](../../src/enqueue.cc#L2395-L2413) · [计划调度](../../src/enqueue.cc#L1465-L1475)
 
@@ -198,8 +199,8 @@ comm->symmetricSupport = comm->isAllCudaP2p
 | 操作类型和 CUDA 驱动 | `ncclCeImplemented()` 要求驱动版本读取成功、`driverVersion >= 12050`，且操作属于上节的四种。它虽收到 `red` 和 `ty`，函数体没有用它们判断。 |
 | 对称窗口能力 | `comm->symmetricSupport` 为真。它的组成条件与含义见第 2.1 节的对称窗口说明。 |
 | 拓扑范围 | `comm->nNodes == 1`。`initTransportsRank()` 按每个 rank 的 `topoRanks.ringRecv[0]` 分组计数。多节点 NVLink 下，拓扑融合输入可以来自整个互连组。应以初始化得到的 `comm->nNodes` 为准。官方 2.28.9 文档的支持范围是单一 NVLink 域，包括多节点 NVLink 域。 |
-| 两个缓冲区 | `sendWin` 与 `recvWin` 均可按本次调用的指针查到，且两个窗口都带 `NCCL_WIN_COLL_SYMMETRIC`。可通过 `ncclMemAlloc()` 分配、`ncclCommWindowRegister()` 注册，待窗口注册完成后发起集合通信。 |
-| 通信器策略 | `comm->config.CTAPolicy == NCCL_CTA_POLICY_ZERO`。通过 `ncclCommInitRankConfig()` 设置 `config.CTAPolicy`，或设置 `NCCL_CTA_POLICY=2`。初始化会用已设置的环境变量覆盖配置值。 |
+| 两个缓冲区 | `sendWin` 与 `recvWin` 均可按本次调用的指针查到，且两个窗口都带 `NCCL_WIN_COLL_SYMMETRIC`。底层显存需为 `cuMem` 分配（如通过 `ncclMemAlloc()` 分配，普通 `cudaMalloc()` 无法取得 `cuMem` 句柄），且窗口相对该分配基址的偏移需按 `NCCL_WIN_REQUIRED_ALIGNMENT`（4096 字节）对齐，经 `ncclCommWindowRegister()` 注册完成后再发起集合通信。 |
+| 通信器策略 | `comm->config.CTAPolicy == NCCL_CTA_POLICY_ZERO`。通过 `ncclCommInitRankConfig()` 设置 `config.CTAPolicy`，或设置 `NCCL_CTA_POLICY=2`。初始化会用已设置的环境变量覆盖配置值。注意：若已注册对称窗口但策略非 `NCCL_CTA_POLICY_ZERO`，`AllGather` 等操作进入 `collTaskAppend()` 后可能被 `ncclMakeSymmetricTaskList()` 分流至对称 GPU 内核（`collSymTaskQueue`），而非退回普通环形传输。 |
 
 下面是四种操作共同使用的准入判断。
 
@@ -241,7 +242,7 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
 
 ![方式 1 的调用细图：ncclAlltoAll() 进入 ncclCeAlltoAll()，由 ncclCeLaunchBatchOps() 在本算例逐笔提交复制，把 rank 1 的用户数据写进 rank 3 的用户接收槽。](ce-diagrams/00-api-to-device-copy.svg)
 
-**方式 1 总图 · 逐笔复制算例。** 同一 NVLink 域四卡、每个进程管理一个 rank、双缓冲区已注册为对称窗口，且设为 `NCCL_CTA_POLICY_ZERO`。示例使用阻塞式组提交、单用户 stream、无显式外层组、无 CUDA 图捕获。`CUDART_VERSION=12060`、`driverVersion=12080` 使这一次调用选逐笔 `cudaMemcpyAsync()`。编译所用 CUDA 运行时和驱动均至少为 12.8 且没有图捕获时，可走 `cudaMemcpyBatchAsync()`。两种接口如何选择见[图 5](#figure-cuda-copy-api)。[打开方式 1 总图原图](ce-diagrams/00-api-to-device-copy.svg)
+**方式 1 总图 · 逐笔复制算例。** 同一 NVLink 域四卡、每个进程管理一个 rank、双缓冲区已注册为对称窗口，且设为 `NCCL_CTA_POLICY_ZERO`。示例使用阻塞式组提交、单用户 stream、无显式外层组、无 CUDA 图捕获，并按默认调度配置（`NCCL_LAUNCH_ORDER_IMPLICIT=0`、`NCCL_LAUNCH_MODE=PARALLEL`）展开；放开这两项默认调度假设后的交互见[第 2.8 节](#ce-advanced-launch-interactions)。`CUDART_VERSION=12060`、`driverVersion=12080` 使这一次调用选逐笔 `cudaMemcpyAsync()`。编译所用 CUDA 运行时和驱动均至少为 12.8 且没有图捕获时，可走 `cudaMemcpyBatchAsync()`。两种接口如何选择见[图 5](#figure-cuda-copy-api)。[打开方式 1 总图原图](ce-diagrams/00-api-to-device-copy.svg)
 
 **每行从左往右，从上往下读执行顺序。** 蓝色「调用」行左边是调用方，右边是被调用函数。「回调」行也表示一次函数调用，途径是任务中的 `job->func(job)`。灰色虚线「返回」表示恢复右侧调用方的执行，橙色虚线「传参」用于指针和值的传递，绿色「写入 8 B」表示 GPU 显存之间的实际搬运。
 
@@ -255,6 +256,8 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
 | [图 3 · 数据与地址放大图](#figure-alltoall-byte-flow) | 从发送槽 `[3]` 追到 `srcs[2]`、`dsts[2]`、`sizes[2]`，再看 GPU 把 8 字节写到哪一格。 |
 | [图 5 · CUDA 复制接口选择](#figure-cuda-copy-api) | 接图 3 的复制清单，跟到 `cudaMemcpyAsync()` 或 `cudaMemcpyBatchAsync()` 的实际参数。 |
 | [图 4 · stream 同步与执行](#figure-stream-sync-and-copy) | 接图 5 已提交的复制，分别看就绪等待、GPU 写入和完成等待。 |
+| [图 10 · 隐式发射保序](#figure-ce-implicit-launch-order) | 接图 2 的 `ncclLaunchPrepare()` → `doLaunches()` → `ncclLaunchFinish()` 骨架，放开 `NCCL_LAUNCH_ORDER_IMPLICIT=1` 后，对比普通内核与纯 CE 计划在 `launchOrder`、`launchEvent` 上的流依赖差异。 |
+| [图 11 · 同进程多卡屏障](#figure-ce-group-launch-barrier) | 接图 2 的 `doLaunches()`，放开「单进程单卡 + `PARALLEL`」假设后，追 clique 归组、分阶段归约屏障 `In/Out` 与按轮次对齐发射的状态机。 |
 
 图的画法参考 [2.12.12 分支第 14 章的同一片数据逐层放大图](https://github.com/maxiaoxuxu/nccl2.12.12.1/blob/nccl-2.12.12-codex/docs/zh_CN/proxy-data-diagrams/data-slicing-hierarchy.svg)。
 
@@ -273,7 +276,7 @@ if (comm->symmetricSupport && comm->nNodes == 1 &&
 **图 1 · 窗口注册和地址映射流程。** 图中的 `A`、`B` 是 rank 1、rank 3 各自的接收窗口起点。图 1 底部的 `winSorted[]` 条目直接接到图 2 顶部的窗口查找。图 1 建立的显存映射留在通信器里，到了图 3 才用于计算目标地址。[打开图 1 原图](ce-diagrams/01-window-registration.svg)
 
 1. `ncclCommWindowRegister()` 将 `userPtr`、`userSize` 和 `winFlags` 放进 `regTaskQueue`。分组处理到 `ncclCommGroupRegisterSymmetric()` 时，它取出任务并调用 `ncclDevrWindowRegisterInGroup()`。
-2. `ncclDevrWindowRegisterInGroup()` 找到 `userPtr` 属于哪块 CUDA 分配，保留该分配的句柄。首次映射该分配时，`symMemoryObtain()` 在虚拟区域内为它确定偏移，再调用 `symMemoryMapLsaTeam()`。
+2. `ncclDevrWindowRegisterInGroup()` 先执行本地注册（若 `comm->symmetricSupport` 为假则直接返回本地注册句柄，不写 `winSorted[]`）；若带 `NCCL_WIN_COLL_SYMMETRIC`，还会调用 `ncclSymkInitOnce()`，在单域且 `comm->nvlsSupport` 为真时提前建立可直接读写组的多播团队（使后续 `ncclPrepMCSync()` 调 `ncclDevrGetLsaTeamPtrMC()` 时直接命中缓存）。随后它查找 `userPtr` 所属的 `cuMem` 显存分配并检查窗口起点相对该分配基址的偏移是否按 `NCCL_WIN_REQUIRED_ALIGNMENT`（4096 字节）对齐，并通过 `cuMemRetainAllocationHandle()` 保留句柄（普通 `cudaMalloc()` 无法取得该句柄）。首次映射该分配时，`symMemoryObtain()` 在虚拟区域内为它确定偏移，再调用 `symMemoryMapLsaTeam()`。
 3. `symMemoryMapLsaTeam()` 让组内各 rank 交换分配句柄。在以 `lsaFlatBase` 为起点的虚拟地址区里，每个 rank 分得步长为 `bigSize` 的区域。`cuMemMap()` 将对应的显存分配映射到各 rank 的区域，`cuMemSetAccess()` 设置本 GPU 的读写权限。这里交换的是句柄，实际的用户数据复制在后面的 CUDA stream 上进行。
 4. `symWindowCreate()` 创建主机侧 `ncclDevrWindow` 描述，填入 `userPtr`、`size`、`winFlags` 和 `bigOffset`。`bigOffset` 等于显存分配在每个 rank 虚拟区域内的偏移，再加上窗口在这块分配内的偏移。接着以 `winSort.userAddr = userAddr`、`winSort.size = userSize`、`winSort.win = win` 生成查找条目，插入 `comm->devrState.winSorted[]`。
 5. `ncclDevrWindowRegisterInGroup()` 等注册用的 CUDA stream 完成，再做组内的引导同步。应用等注册组完成后，才调用 `ncclAlltoAll()`。同一窗口可以供后续多个集合通信调用查找和复用。
@@ -300,7 +303,7 @@ ncclAlltoAll(sendBase, recvbuff, 2, ncclInt32, comm, stream);
 
 `symWindowCreate()` 另有 `cudaMemcpyAsync(..., cudaMemcpyHostToDevice, ...)`，用于复制窗口描述和设备侧窗口表的条目。上面的主机查找读的是 `winSorted[]`。用户数据的显存到显存复制由第 2.6 节的函数提交。 [窗口登记与元数据复制](../../src/dev_runtime.cc#L487-L534) · [注册完成顺序](../../src/dev_runtime.cc#L619-L631) · [窗口查找](../../src/dev_runtime.cc#L952-L964)
 
-源码见 [注册请求入队](../../src/dev_runtime.cc#L890-L921)、[处理注册请求](../../src/group.cc#L223-L235)、[获取显存分配](../../src/dev_runtime.cc#L578-L631)、[取得分配偏移](../../src/dev_runtime.cc#L360-L398)、[映射对端显存](../../src/dev_runtime.cc#L147-L197) 和 [按指针查窗口](../../src/dev_runtime.cc#L952-L964)。
+源码见 [注册请求入队](../../src/dev_runtime.cc#L890-L921)、[处理注册请求](../../src/group.cc#L223-L235)、[获取显存分配与对齐检查](../../src/dev_runtime.cc#L578-L631)、[多播团队预初始化](../../src/sym_kernels.cc#L217-L238)、[取得分配偏移](../../src/dev_runtime.cc#L360-L398)、[映射对端显存](../../src/dev_runtime.cc#L147-L197) 和 [按指针查窗口](../../src/dev_runtime.cc#L952-L964)。
 
 #### 2.5.2 集合通信阶段将参数交给复制函数
 
@@ -310,13 +313,15 @@ ncclAlltoAll(sendBase, recvbuff, 2, ncclInt32, comm, stream);
 
 **图 2 · 函数调用与参数流。** [图 6](#figure-ce-eligibility)说明是否进入复制引擎分支，图 2 接着看组提交时怎样派发计划。参数赋值见第 2.2 节，条件为假时如何建任务见[第 1.2 节](#ce-task-selection)。[打开图 2 原图](ce-diagrams/02-function-call-flow.svg)
 
-显式 NCCL 组由最外层结束触发组提交。本例没有显式外层组，`ncclEnqueueCheck()` 结束内部组。首次使用时还要先处理 `ceInitTaskQueue`，随后才提交复制计划。
+显式 NCCL 组由最外层结束触发组提交。本例没有显式外层组，`ncclEnqueueCheck()` 结束内部组。首次使用时还要先在 `ncclCommGroupRegisterSymmetric()` 中处理 `ceInitTaskQueue`，随后才进入 `doLaunches()` 提交复制计划。
 
-首次初始化时，`ncclCeInit()` 专门为通知标记分配和注册 `ceSyncWin`。它按 `2 * alignUp(comm->nRanks * sizeof(uint32_t), 16)` 请求显存。4 个 rank 时，每组 16 字节，合计请求 32 字节。每组的第 `r` 项接收来自 rank `r` 的通知。用户数据的 `sendWin` 和 `recvWin` 来自此前的应用缓冲区注册。
+- **同步资源懒初始化。** 首次进入方式 1 时，`ncclCeInit()` 专门为通知标记分配和注册 `ceSyncWin`。它按 `2 * alignUp(comm->nRanks * sizeof(uint32_t), 16)` 请求显存（经 `ncclMemAlloc()` 按 `cuMem` 粒度分配）。4 个 rank 时，每组 16 字节，合计请求 32 字节。每组的第 `r` 项接收来自 rank `r` 的通知。用户数据的 `sendWin` 和 `recvWin` 来自此前的应用缓冲区注册。由于 `ncclCeInit()` 内部会调用 `ncclDevrWindowRegisterInGroup()`（含非捕获流同步与 `bootstrapBarrier()`），建议在进入 CUDA 图捕获前至少完成一次预热调用。
+- **计划优先级、收尾与 Profiler 差异。** 当同组包含多类任务时，`ncclLaunchPrepare()` 会**优先**排空 `collCeTaskQueue`（每项 CE 任务独立生成一个 `isCeColl = true`、`hasProxyOps = false` 的 `ncclKernelPlan`），之后再依次处理对称内核队列 `collSymTaskQueue`、常规集合任务和点对点任务。在 `doLaunches()` 中，对 `isCeColl` 计划虽同样经过 `ncclLaunchKernelBefore_NoUncapturedCuda()` 与 `ncclLaunchKernelAfter_NoCuda()`，但前者内部的 `uploadWork()` 遇到 `plan->isCeColl` 会直接返回，后者因 `proxyOpQueue` 为空仅登记 `plan->reclaimer` 回收计划对象。若组内传入多条用户流，`ncclLaunchPrepare()` 会先将其他流同步到 `planner->streams->stream`，再由 `ncclLaunchCeColl()` 在该流提交复制，最后由 `ncclLaunchFinish()` 用 `finishedEvent` 扇出同步回 `deviceStream` 及其他用户流。另需注意，与 `collTaskAppend()` / `ncclLaunchKernel()` 不同，2.28.9 的 `ceCollTaskAppend()` 与 `ncclLaunchCeColl()` 不会发出 NCCL Profiler 插件的集合 API 和内核启动事件（仍保留公开接口处的 NVTX 范围和 CUDA 侧的复制轨迹）。
+- **默认调度前提与进阶分支。** 上述主线与图 2 均以「单进程单卡、`NCCL_LAUNCH_ORDER_IMPLICIT=0`、`NCCL_LAUNCH_MODE=PARALLEL`」为基准；放开同 GPU 跨通信器隐式保序（作用于 `ncclLaunchPrepare()` ↔ `ncclLaunchFinish()`）或同进程多卡 `GROUP` 屏障（作用于 `doLaunches()` 轮次主循环）后的具体交互，见[第 2.8 节](#ce-advanced-launch-interactions)（[图 10](#figure-ce-implicit-launch-order)、[图 11](#figure-ce-group-launch-barrier)）。
 
 通信器释放时，`commFree()` 调用 `ncclCeFinalize()` 注销并释放持有的同步窗口。
 
-源码见 [接口封装](../../src/collectives.cc#L94-L105)、[条件选择](../../src/enqueue.cc#L2572-L2588)、[登记 stream](../../src/enqueue.cc#L2340-L2366)、[复制任务入队](../../src/enqueue.cc#L2497-L2542)、[组提交顺序](../../src/group.cc#L539-L605)、[同步窗口初始化](../../src/ce_coll.cc#L23-L48)、[计划赋值](../../src/enqueue.cc#L1438-L1454)、[提交函数选择](../../src/group.cc#L288-L319)、[分派到具体操作](../../src/ce_coll.cc#L589-L609) 和 [同步资源回收](../../src/ce_coll.cc#L56-L79)。
+源码见 [接口封装](../../src/collectives.cc#L94-L105)、[条件选择](../../src/enqueue.cc#L2572-L2588)、[登记 stream](../../src/enqueue.cc#L2340-L2366)、[复制任务入队](../../src/enqueue.cc#L2497-L2542)、[组提交顺序](../../src/group.cc#L539-L605)、[同步窗口初始化](../../src/ce_coll.cc#L23-L48)、[计划赋值与队列顺序](../../src/enqueue.cc#L1438-L1487)、[跳过工作上传](../../src/enqueue.cc#L1151-L1153)、[提交函数选择](../../src/group.cc#L288-L319)、[分派到具体操作](../../src/ce_coll.cc#L589-L609) 和 [同步资源回收](../../src/ce_coll.cc#L56-L79)。
 
 ### 2.6 跟着 `ncclCeAlltoAll()` 搬运两个整数
 
@@ -414,7 +419,7 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 
 `dsts`、`srcs` 和 `sizes` 用同一下标配对，批量接口的参数表里没有逐笔接口那个 `cudaMemcpyDeviceToDevice` 参数。NCCL 在 `attrs[0]` 设置 `cudaMemcpySrcAccessOrderStream`，要求读取源数据时遵循 stream 顺序，并用 `cudaMemcpyFlagPreferOverlapWithCompute` 表达复制与计算重叠的偏好。`attrIdxs[0] = 0`、`numAttrs = 1`，表示该属性从第 0 项应用到清单末尾。CUDA 13.0 及以上的编译分支用无 `failIdx` 参数的调用形式。整个批次遵守 stream 顺序，CUDA 的批量接口不保证批次内部各项的执行顺序。 [NCCL 批量接口调用](../../src/ce_coll.cc#L306-L346) · [CUDA 12.8 批量接口参数](https://docs.nvidia.com/cuda/archive/12.8.0/cuda-runtime-api/group__CUDART__MEMORY.html)
 
-`AllGather` 和 `AlltoAll` 会判断是否加中间同步。必须同时满足 `numOps > 8` 和 `chunkBytes * numOps >= 512 MiB`。满足条件后，批量接口每批提交最多 8 项，逐笔接口仍每项提交一次。两条路径都在每处理 8 项且仍有剩余复制时插入一次 `ncclMemOpSync()`。四卡示例只有 4 项，因此只有开始和结束的同步。就绪与完成标记写入 `ceSyncWin`，用户数据写入 `recvWin` 对应的目标缓冲区。
+`AllGather` 和 `AlltoAll` 会判断是否加中间同步。必须同时满足 `numOps > 8` 和 `chunkBytes * numOps >= 512 MiB`。满足条件后，批量接口每批提交最多 8 项，逐笔接口仍每项提交一次。两条路径都在每处理 8 项且仍有剩余复制时插入一次 `ncclMemOpSync()`。四卡示例只有 4 项，因此只有开始和结束的同步。需要注意两点：`AllGather` 原地时会跳过本地复制使 `numOps` 减 1（从 `nRanks` 变为 `nRanks - 1`），在 `intraBatchSyncFreq = 8` 边界附近（例如 `nRanks = 9`）各 rank 必须一致地使用原地或非原地，否则 `intraBatchSync` 判定和 `ncclMemOpSync()` 次数会不一致导致死锁；`Scatter` 与 `Gather` 不启用 `intraBatchSync`（`Scatter` 非根 rank `numOps = 0` 会提前返回，`Gather` 至多 1 笔）。就绪与完成标记写入 `ceSyncWin`，用户数据写入 `recvWin` 对应的目标缓冲区。
 
 
 源码见 [版本与接口选择](../../src/ce_coll.cc#L274-L364)、[`AllGather` 阈值判断](../../src/ce_coll.cc#L397-L415)、[`AlltoAll` 阈值判断](../../src/ce_coll.cc#L461-L470) 和 [多播写通知](../../src/ce_coll.cc#L101-L137)。
@@ -439,12 +444,12 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 
 ##### 复制命令之外，NCCL 还做了什么
 
-- **发布就绪与完成标记。** `comm->nvlsSupport` 为假时，`ncclPrepUCSync()` 构造对端 32 位写，随后在本地用 `CU_STREAM_WAIT_VALUE_EQ` 等各 rank 的标记。为真时，`ncclPrepMCSync()` 用 `cudaMemcpyAsync(..., sizeof(uint32_t), cudaMemcpyHostToDevice, stream)` 写一份 4 字节标记到多播地址，再加本地等待。两个分支都通过 `cuStreamBatchMemOp()` 提交流内存操作。普通执行递增 `ceSeqNum`，图捕获用固定值 `1` 并在等待后追加清零。`useCompletePtr` 切换标记所在的数组。
+- **发布就绪与完成标记。** `comm->nvlsSupport` 为假时，`ncclPrepUCSync()` 构造对端 32 位写，随后在本地用 `CU_STREAM_WAIT_VALUE_EQ` 等各 rank 的标记。为真时，`ncclPrepMCSync()` 用 `cudaMemcpyAsync(..., sizeof(uint32_t), cudaMemcpyHostToDevice, stream)` 写一份 4 字节标记到多播地址，再加本地等待。两个分支都通过 `cuStreamBatchMemOp()` 提交流内存操作（`batchParams` 容量按单播每 rank 3 项、多播每 rank 2 项预留，以容纳图捕获清零操作）。普通执行使用递增的 `ceSeqNum`，图捕获时虽仍递增主机侧 `ceSeqNum`，但写入和等待均使用静态常量 `GRAPH_SYNC_VALUE = 1`（保证多播路径传给 `cudaMemcpyAsync()` 的主机源指针在图重放时依然有效；非图捕获传入栈变量 `currentSeq` 依赖 CUDA 对小块可分页主机到设备复制的同步暂存），并在本地等待后追加 `nRanks` 项写 `0` 清零。`useCompletePtr` 在 `baseUCSymReadyPtr` 与 `baseUCSymComplPtr` 两套数组间交替切换：因为等待采用严格相等 `CU_STREAM_WAIT_VALUE_EQ`，若仅用单数组，先通过第 `k` 次屏障的快 rank 立刻把 `k+1`（或图重放时的下一次 `1`）写进慢 rank 槽位，会覆盖慢 rank 正在等待的 `k`（或与清零操作竞争）造成死锁。
 - **处理主机和 stream 的收尾。** `ncclCeFreeBatchOpsParams()` 回收本次的主机复制清单。组尾的 `ncclLaunchFinish()` 可在提交用的 stream 上记录 `finishedEvent`，把完成依赖传给设备工作 stream 以及同组其他用户 stream。通信器级 `ceSyncWin` 要到释放时再销毁。
 
 区分同名 CUDA 调用时看方向、长度和地址。用户复制来自 `ncclCeLaunchBatchOps()`，逐笔接口是设备到设备，本例为 `8 B`。多播通知来自 `ncclPrepMCSync()`，是主机到设备、长度固定为 `4 B`。窗口注册时也有主机到设备的元数据复制，目标是设备窗口描述或表项。NCCL 源码能追到提交的地址和先后关系。复制引擎如何被调度、硬件何时开始传输由 CUDA 驱动管理。
 
-源码见 [同步窗口初始化](../../src/ce_coll.cc#L23-L48)、[流内存操作](../../src/ce_coll.cc#L101-L235)、[分配与回收复制清单](../../src/ce_coll.cc#L237-L272)、[复制提交顺序与清单回收](../../src/ce_coll.cc#L424-L474)、[组尾 stream 事件](../../src/enqueue.cc#L1691-L1730) 和 [窗口元数据更新](../../src/dev_runtime.cc#L487-L519)。
+源码见 [同步窗口初始化](../../src/ce_coll.cc#L23-L48)、[流内存操作](../../src/ce_coll.cc#L101-L235)、[同步操作数宏](../../src/include/ce_coll.h#L14-L16)、[分配与回收复制清单](../../src/ce_coll.cc#L237-L272)、[复制提交顺序与清单回收](../../src/ce_coll.cc#L424-L474)、[组尾 stream 事件](../../src/enqueue.cc#L1691-L1730) 和 [窗口元数据更新](../../src/dev_runtime.cc#L487-L519)。
 
 ### 2.7 四种已支持操作的复制清单差异
 
@@ -453,7 +458,7 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 | 操作 | 本 rank 填几笔 | 源地址和目标位置 |
 | --- | --- | --- |
 | `AllGather` | 通常 `nRanks` 笔；本地源地址等于自己的接收槽地址时，跳过本地一笔。 | 把同一个 `mySendBuff` 写到各接收者按来源 rank 划分的槽。 [`ncclCeAllGather()`](../../src/ce_coll.cc#L373-L415) |
-| `AlltoAll` | 每个 rank `nRanks` 笔，包括本地一笔。 | 第 2.6 节说明了如何按 `dstRank` 选发送槽，再按来源 rank 选接收槽。 [`ncclCeAlltoAll()`](../../src/ce_coll.cc#L424-L470) |
+| `AlltoAll` | 每个 rank `nRanks` 笔，包括本地一笔（不做 `srcPtr != dstPtr` 原地跳过；公开接口未定义 `AlltoAll` 原地语义，且各 rank 并发远端写若复用同一缓冲区会产生读写竞争）。 | 第 2.6 节说明了如何按 `dstRank` 选发送槽，再按来源 rank 选接收槽。 [`ncclCeAlltoAll()`](../../src/ce_coll.cc#L424-L470) |
 | `Gather` | 非根 rank 各一笔；根 rank 若源已位于本地目标槽则零笔，否则一笔。 | 非根 rank 在本地 `recvBuff` 上按来源 rank 算窗口偏移，再映射到根 rank。 [`ncclCeGather()`](../../src/ce_coll.cc#L539-L580) |
 | `Scatter` | 非根 rank 零笔；根 rank 通常 `nRanks` 笔，原地时跳过自己的一笔。 | 根 rank 按目标 rank 取发送段。非原地时写目标接收缓冲区起点；原地偏移见下一小节。 [`ncclCeScatter()`](../../src/ce_coll.cc#L479-L530) |
 
@@ -463,7 +468,109 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 
 `ncclCeScatter()` 的根 rank 若判定 `isInPlace` 为真，会跳过根本地复制。远端分支将 `dstPtr` 计算为 `myRecvBuff + dstRank * chunkBytes` 再取窗口内偏移；普通分支直接用 `myRecvBuff`。 [两个分支的地址计算](../../src/ce_coll.cc#L496-L521)
 
-取 `rootRank=0`、`chunkBytes=8`、各 rank 均通过第 2.3 节的复制引擎准入检查，接收指针都在各自对应窗口的起点，窗口长度至少为 32 字节，且根 rank 按头文件的原地条件令 `recvBuff == sendBuff`。对 rank 3，普通分支提交的目标是对端接收窗口 `+0`，原地分支会提交到窗口 `+24`。公开头文件写的是每个 rank 接收到自己传入的 `recvbuff`。**在这个输入布局下，2.28.9 原地复制引擎分支计算的目标与接口注释给出的接收起点相差 24 字节。** 主机侧执行提取后的源码函数体、记录复制地址，得到同一差异。真实 CUDA 环境中的运行结果仍待实机验证。 [Scatter 接收与原地约定](../../src/nccl.h.in#L480-L491)
+取 `rootRank=0`、`chunkBytes=8`、各 rank 均通过第 2.3 节的复制引擎准入检查，接收指针都在各自对应窗口的起点，窗口长度至少为 32 字节，且根 rank 按头文件的原地条件令 `recvBuff == sendBuff`。对 rank 3，普通分支提交的目标是对端接收窗口 `+0`，原地分支会提交到窗口 `+24`。公开头文件写的是每个 rank 接收到自己传入的 `recvbuff`（非复制引擎的逐对端分支也确实写入各 rank 的 `recvbuff` 起点）。**在这个输入布局下，2.28.9 原地复制引擎分支计算的目标与接口注释给出的接收起点相差 24 字节。** 若 `rootRank != 0`（例如 `rootRank=1` 且窗口总长恰为 32 字节），根 rank 按头文件原地约定令 `myRecvBuff = mySendBuff + 1 * 8`（窗口内偏移 `+8`），则原地分支为 `dstRank=3` 计算出 `dstPtr = myRecvBuff + 24`（窗口内偏移 `32 >= winHost->size`），会在 `ncclDevrGetLsaRankPtr()` 处直接触发越界检查返回 `ncclInvalidArgument`（若窗口更大则会写到越界位置）。主机侧执行提取后的源码函数体、记录复制地址，得到同一差异。真实 CUDA 环境中的运行结果仍待实机验证。 [Scatter 接收与原地约定](../../src/nccl.h.in#L480-L491) · [远端偏移越界检查](../../src/dev_runtime.cc#L1037-L1040)
+
+<a id="ce-advanced-launch-interactions"></a>
+
+### 2.8 进阶调度交互 · 隐式发射保序与同进程多卡屏障
+
+前文第 2.4–2.6 节以**单进程单卡 + 默认调度配置（`NCCL_LAUNCH_ORDER_IMPLICIT=0`、`NCCL_LAUNCH_MODE=PARALLEL`）**为基准，把一次方式 1 调用从 `ncclAlltoAll()` 追到显存写入；第 2.7 节则在同一前提下横向对比了四种集合操作的复制清单。但在真实多通信器或单进程多卡部署中，方式 1 复用的仍是第 2.5.2 节与[图 2](#figure-function-call-flow) 那套外层组提交骨架（`ncclLaunchPrepare()` → `doLaunches()` → `ncclLaunchFinish()`）。
+
+本节回到这条骨架，**逐一放开上述两个默认调度假设**，从「单卡纵向」与「同进程横向」两个正交维度分析外层框架遇到 `plan->isCeColl == true` 时的实际行为：
+
+- **第 2.8.1 节（单卡纵向 · 跨通信器先后）**：放开 `NCCL_LAUNCH_ORDER_IMPLICIT=1`，看同一张 GPU 上多个独立通信器如何在骨架两端的 **`ncclLaunchPrepare()` ↔ `ncclLaunchFinish()`** 之间通过 `launchOrder` 建边，以及纯 CE 计划绕过 `ncclLaunchKernel()` 后为何在 `launchEvent` 上出现差异（[图 10](#figure-ce-implicit-launch-order)）。
+- **第 2.8.2 节（同进程横向 · 多卡齐步）**：放开「单进程单卡 + `NCCL_LAUNCH_MODE=PARALLEL`」，看单进程管理多张 GPU 并启用 `NCCL_LAUNCH_MODE=GROUP` 时，骨架中段的 **`doLaunches()` 轮次主循环**如何用 `intraComm0` 与分阶段归约屏障 `In/Out` 按轮次对齐 `isCeColl` 计划与普通内核计划（[图 11](#figure-ce-group-launch-barrier)）。
+
+<a id="ce-launch-order-implicit"></a>
+
+#### 2.8.1 方式 1 与 `NCCL_LAUNCH_ORDER_IMPLICIT=1` 的交互
+
+**先看这个开关要解决什么问题。** 默认情况下，同一通信器（及共享资源的子通信器）内的多次提交由 `comm->sharedRes->deviceStream` 串行；但如果同一张 GPU（同一个 `CUcontext`）上存在两个**独立通信器** `commA`、`commB` 并在不同 CUDA stream 上并发提交，硬件可能在不同 rank 上以相反顺序启动两者的内核，进而引发资源死锁。`NCCL_LAUNCH_ORDER_IMPLICIT=1`（默认 `0`）在 **`CUcontext` 级别**引入强流 `comm->context->launchOrder`（由 `ncclCudaContextTrack()` 按 `CUcontext` 去重共享），强制同 GPU 上所有通信器的提交按主机程序顺序依次建立流依赖。 [参数定义与模式判定](../../src/enqueue.cc#L1396-L1415) · [按 CUcontext 共享 launchOrder](../../src/misc/strongstream.cc#L33-L59)
+
+<a id="figure-ce-implicit-launch-order"></a>
+
+![图 10。接图 2 的组提交骨架，对比普通内核路径与纯 isCeColl 路径在 NCCL_LAUNCH_ORDER_IMPLICIT=1 下对 launchOrder、launchEvent 和 deviceStream 的操作差异。](ce-diagrams/10-ce-implicit-launch-order.svg)
+
+**图 10 · 隐式发射保序下的流依赖对比。** 接续[图 2](#figure-function-call-flow) 的 `ncclLaunchPrepare()` → `doLaunches()` → `ncclLaunchFinish()` 骨架，聚焦 CUDA 12.3+ 常见的 `ncclImplicitOrderLaunch` 模式：左栏为普通内核的完整闭环，右栏高亮纯 `isCeColl` 计划因跳过 `ncclLaunchKernel()` 而缺少 `launchEvent` 记录的差异，底部汇总四种组合情形。[打开图 10 原图](ce-diagrams/10-ce-implicit-launch-order.svg)
+
+`getImplicitOrder()` 根据开关、图捕获状态和版本返回三种模式：
+
+| `getImplicitOrder()` 返回值 | 触发条件（`NCCL_LAUNCH_ORDER_IMPLICIT != 0`） | 正常内核路径在 `ncclLaunchFinish()` 用来推进 `launchOrder` 的事件 |
+| --- | --- | --- |
+| `ncclImplicitOrderNone` | 开关为 `0`（默认）。 | 不获取 `launchOrder`。 |
+| `ncclImplicitOrderLaunch` | 未图捕获（或图捕获且 `driver >= 12090`），且 `min(CUDART_VERSION, driver) >= 12030`。 | **`comm->sharedRes->launchEvent`**。由 `ncclLaunchKernel()` 在 `cuLaunchKernelEx()` 中通过 `CU_LAUNCH_ATTRIBUTE_LAUNCH_COMPLETION_EVENT` 绑定：仅等前一个内核**启动完成**即可放行下一个通信器，不必等其执行结束。 |
+| `ncclImplicitOrderSerial` | 图捕获且 `driver < 12090`，或 `min(CUDART_VERSION, driver) < 12030`。 | **`finishedEvent`**（`scratchEvent`）。在 `ncclLaunchFinish()` 第 1701 行记录于 `launchStream` 尾部，要求前一次通信**彻底执行完成**。 |
+
+**普通内核路径的三步闭环**在 `src/enqueue.cc` 中非常对称：
+
+1. **入向等待（`ncclLaunchPrepare()`）**：获取 `comm->context->launchOrder`，调用 `ncclStreamWaitStream(launchStream, launchOrder, scratchEvent)`，使本次 `launchStream` 等待同 GPU 上前一次提交留下的事件。 [准备阶段等待 launchOrder](../../src/enqueue.cc#L1505-L1517)
+2. **记录启动事件（`ncclLaunchKernel()`）**：若为 `ncclImplicitOrderLaunch`，向 `cuLaunchKernelEx()` 传入 `CU_LAUNCH_ATTRIBUTE_LAUNCH_COMPLETION_EVENT`，绑定 `comm->sharedRes->launchEvent`（该事件在 `commAlloc()` 创建）。 [创建 launchEvent](../../src/init.cc#L417-L418) · [绑定启动完成事件](../../src/enqueue.cc#L1622-L1630)
+3. **出向发布（`ncclLaunchFinish()`）**：记录 `finishedEvent` 并推进 `deviceStream` 后，再让 `launchOrder` 等待本次事件并释放强流：
+
+```cpp
+// src/enqueue.cc:1734-1743
+if (implicitOrder != ncclImplicitOrderNone) {
+  bool concurrent = capturing;
+  NCCLCHECK(ncclStrongStreamAcquiredWorkStream(
+      planner->capturingGraph, &comm->context->launchOrder, concurrent, &launchOrder));
+  CUDACHECK(cudaStreamWaitEvent(
+      launchOrder,
+      implicitOrder == ncclImplicitOrderLaunch ? comm->sharedRes->launchEvent : finishedEvent));
+  NCCLCHECK(ncclStrongStreamRelease(
+      planner->capturingGraph, &comm->context->launchOrder, concurrent));
+}
+```
+
+**方式 1（纯 `isCeColl` 计划）切入后的关键差异。** 方式 1 的准入前提已包含 `driver >= 12050`，因此在 CUDA 12.3+ 编译环境下，开启 `NCCL_LAUNCH_ORDER_IMPLICIT=1` 时常落入 `ncclImplicitOrderLaunch`。但 `doLaunches()` 对 `plan->isCeColl` 调用的是 `ncclLaunchCeColl()`，**不会经过 `ncclLaunchKernel()`，也就没有任何调用在 `launchStream` 上记录 `comm->sharedRes->launchEvent`**；而 `ncclLaunchFinish()` 第 1740 行没有区分本次组内是否全为 `isCeColl`，仍按 `implicitOrder` 选择事件。由此分出四种具体情形：
+
+| 情形 | 入向（本 CE 等前序提交） | 出向（后续其他通信器等本 CE） | 源码机制与影响 |
+| --- | --- | --- | --- |
+| **纯 CE 组 + `ncclImplicitOrderLaunch`（非图捕获）** | 成立（`ncclLaunchPrepare()` 仍等 `launchOrder`）。 | **未为本次 CE 建立新事件边。** | 若该 `comm` 从未启动过普通内核，`launchEvent` 处于未记录状态，CUDA 下 `cudaStreamWaitEvent` 立即满足；若此前启动过普通内核，`launchEvent` 指向的是**旧内核**的启动事件，而非本次 CE 进度。同一 `comm` 内部仍由 `deviceStream` + `finishedEvent` 正常串行，不受影响。 |
+| **纯 CE 组 + `ncclImplicitOrderLaunch`（图捕获且 `driver >= 12090`）** | 成立（`launchOrder` 使用图内 `captureStream`）。 | **高风险边界。** | 此时 `launchOrder` 处于活跃的 CUDA 图捕获状态，第 1740 行以 `flags=0` 对 `comm->sharedRes->launchEvent` 调用 `cudaStreamWaitEvent()`；但本次捕获中从未记录过 `launchEvent`，按 CUDA 流捕获隔离规则，在捕获流上无 `cudaEventWaitExternal` 地等待未在同一次图捕获中记录的事件可能导致捕获失败（具体错误码取决于驱动行为，待实机验证）。 |
+| **纯 CE 组 + `ncclImplicitOrderSerial`（图捕获且 `12050 <= driver < 12090`，或 `CUDART_VERSION < 12030`）** | 成立。 | **成立（完全串行）。** | 第 1740 行改用第 1701 行刚记录在 `launchStream` 尾部的 `finishedEvent`，因此 `launchOrder` 会等待本次 CE 集合（含完成同步）彻底结束后才放行同 GPU 上其他通信器，且在图捕获中事件来源自洽。 |
+| **同组混合提交（CE 计划 + 普通内核计划）** | 成立。 | **成立。** | `ncclLaunchPrepare()` 先排空 `collCeTaskQueue`，再排普通内核计划；两者提交在同一 `launchStream` 上，后面的 `ncclLaunchKernel()` 会正常记录 `launchEvent`，且它在流上排在 CE 计划之后，因此 `launchEvent` 触发时前序 CE 计划已完成。 |
+
+[隐式保序准备与收尾](../../src/enqueue.cc#L1505-L1517) · [收尾等待事件](../../src/enqueue.cc#L1731-L1746) · [强流获取与释放](../../src/misc/strongstream.cc#L164-L270)
+
+上文解决的是**单张 GPU 上不同通信器之间的纵向提交次序**（落在 `Prepare` 与 `Finish` 两端）。接下来把视角切到**同一进程内多张 GPU 之间的横向步调协调**，看骨架中段的 `doLaunches()` 在 `NCCL_LAUNCH_MODE=GROUP` 下怎样把每张卡的 `ncclLaunchPrepare()`、`ncclLaunchCeColl()`/`ncclLaunchKernel()` 与 `ncclLaunchFinish()` 编排成一个分轮屏障循环。
+
+<a id="ce-intra-process-barrier"></a>
+
+#### 2.8.2 同进程多卡与 `NCCL_LAUNCH_MODE=GROUP` 的进程内屏障循环
+
+单进程管理多张 GPU（例如 1 进程 4 卡）常见两种线程模型：**单线程**在 `ncclGroupStart()/ncclGroupEnd()` 内依次为 4 个 `comm` 入队；或**同进程 4 线程**各持 1 个 `comm` 并发调用。默认 `NCCL_LAUNCH_MODE=PARALLEL` 下各线程各自发射，不等待同进程兄弟 `comm`；设置 `NCCL_LAUNCH_MODE=GROUP` 后，`doLaunches()` 将 `useBarrier` 置为 `true`，通过**进程内分阶段归约屏障**按轮次对齐所有同进程 rank 的发射。 [读取启动模式](../../src/init.cc#L1360-L1374) · [屏障开关](../../src/group.cc#L263)
+
+<a id="figure-ce-group-launch-barrier"></a>
+
+![图 11。接图 2 与图 10，展示单进程多卡开启 NCCL_LAUNCH_MODE=GROUP 后的 clique 归组、分阶段归约屏障 In/Out、以及 doLaunches() 按轮次对齐 isCeColl 计划、普通内核计划与空轮次的状态机。](ce-diagrams/11-ce-group-launch-barrier.svg)
+
+**图 11 · 同进程多卡与 `NCCL_LAUNCH_MODE=GROUP` 的屏障循环。** 上半部分拆解 `intraComm0` 归组、`commHash` 排序和分阶段归约屏障 `In/Out`（一套原语兼容 1 线程 N 卡与 N 线程 N 卡）；下半部分展开 `doLaunches()` 的第 0 阶段、第 `k` 轮同步发射与最终收尾，并给出混合计划与不对称计划（空轮次）的完整时序。注意：第 0 阶段的 `ncclLaunchPrepare()` 与最终轮的 `ncclLaunchFinish()` 正是图 10 中 `launchOrder` 生效的位置，两条机制在 `doLaunches()` 中自然正交衔接。[打开图 11 原图](ce-diagrams/11-ce-group-launch-barrier.svg)
+
+##### 1. Clique 归组与分阶段归约屏障（Split-Phase Barrier）
+
+- **初始化归组（`initTransportsRank()`）**：按 `hostHash` 与 `pidHash` 找出同一进程、同一逻辑通信器的所有 rank，选其中最小 rank 的 `comm` 作为领头 **`intraComm0`**，记录 `intraRank`（`0..intraRanks-1`）与 `intraRanks`。领头 `intraComm0` 上有两个按 64 字节缓存行填充隔离的 64 位原子字段：`intraBarrierCounter` 与 `intraBarrierGate`。 [同进程 clique 初始化](../../src/init.cc#L920-L970) · [缓存行填充字段](../../src/include/comm.h#L574-L584)
+- **入组聚类与防死锁排序（`ncclGroupCommJoin()`）**：把共享同一 `intraComm0` 的兄弟 `comm` **相邻插入** `ncclGroupCommHead[type]` 链表；不同 clique 按 **`commHash` 升序**排列。这样即使同进程两个线程分别以 `(commA, commB)` 和 `(commB, commA)` 的相反顺序入组，`doLaunches()` 仍会按相同的 clique 顺序进入屏障，避免跨通信器死锁。 [聚类与按 commHash 排序](../../src/include/group.h#L97-L112)
+- **为什么把屏障拆成 `In(comm, x)` 与 `Out(comm)` 两半？**
+  - `ncclCommIntraBarrierIn(comm, x)`：单卡进程（`intraRanks == 1`）直接写本地 `intraBarrierGate`；多卡进程以 `__ATOMIC_RELEASE` 对 `comm0->intraBarrierCounter` 原子加 `(uint64_t(x) << 32) + 1`（低 32 位计到达人数，高 32 位累加各 rank 贡献值 `x`）。当最后一位 rank 使低 32 位等于 `intraRanks` 时，清零 `intraBarrierCounter` 并将 `(sum(x) << 32) | (phase ^ 1)` 写入 `comm0->intraBarrierGate` 放行全体。
+  - `ncclCommIntraBarrierOut(comm)`：翻转本地 `intraBarrierPhase ^= 1`，自旋等待 `comm0->intraBarrierGate` 最低位等于 `phase`（前 5 μs 紧自旋，超过 5 μs 后每轮 `sched_yield()`），放行后执行 `__ATOMIC_ACQUIRE` 栅栏并返回高 32 位归约总和 `sum(x)`。
+  - **一套代码兼容两种线程模型**：单线程管 4 卡时，循环先对 4 个 `comm` 依次调 `In()`（前 3 次不阻塞，第 4 次凑齐立即开闸），下一循环对 4 个 `comm` 调 `Out()` 直接通过，**不会自我死锁**；4 线程各管 1 卡时，每线程调 1 次 `In()` 后在 `Out()` 处阻塞，直到 4 线程全部到达后同步放行。 [分阶段归约屏障实现](../../src/include/comm.h#L732-L765)
+
+##### 2. `doLaunches()` 如何按轮次协调 `isCeColl` 与普通内核计划
+
+以同进程 4 卡（rank 0..3）开启 `NCCL_LAUNCH_MODE=GROUP` 为例，`doLaunches()` 按 clique 切分链表（`comm->intraComm0 == cliqueHead->intraComm0`），执行如下轮次状态机： [doLaunches 轮次主循环](../../src/group.cc#L267-L326)
+
+| 轮次阶段 | `doLaunches()` 对 clique 内每个 `comm` 执行的操作 | 归约值 `x` 与 `isCeColl` 的行为 |
+| --- | --- | --- |
+| **第 0 阶段 · 准备与首轮签到**（L270–L286） | 检查图捕获一致性（若同 clique 部分卡捕获、部分未捕获则直接报错，且因已签到未退出屏障会导致通信器不可恢复）→ `cudaSetDevice()` → `ncclLaunchPrepare()` → **`ncclCommIntraBarrierIn(comm, 1)`**。 | 各卡先产出完整 `planQueue`（`collCeTaskQueue` 在前，每个 CE 任务 1 个独立 plan；常规集合/P2P 计划在后），全部强制贡献 `x = 1`，保证至少进入第 1 轮。 |
+| **第 `k` 轮 · 同步发射**（L288–L316） | 1. **`moreRounds = (0 != ncclCommIntraBarrierOut(comm))`**。<br>2. 若 `moreRounds` 为真，弹出 `plan = unlaunchedPlansHead`。<br>3. 若 `plan != nullptr`：`cudaSetDevice()` → `ncclLaunchKernelBefore_NoUncapturedCuda()` → 按 `plan->isCeColl` 调 `ncclLaunchCeColl()` 或 `ncclLaunchKernel()`。<br>4. **先签到**：`ncclCommIntraBarrierIn(comm, unlaunchedPlansHead != nullptr ? 1 : 0)`。<br>5. **后主机收尾**：若 `plan != nullptr`，调 `ncclLaunchKernelAfter_NoCuda()`。 | 只要同进程**任意一张卡**还有后续计划（`sum(x) > 0`），所有卡都进入下一轮。对 `isCeColl`：`Before` 内的 `uploadWork()` 直接早退；发射时提交本卡的 `ncclMemOpSync()` + CUDA 复制；先调 `In()` 放行下一轮，再在 `After` 中登记 `plan->reclaimer`。 |
+| **最终轮 · 同步收尾**（L317–L323） | 上一轮所有卡均贡献 `x = 0`（`sum(x) == 0`），`moreRounds` 为假 → 依次 `cudaSetDevice()` → `ncclLaunchFinish()` → `break` 退出该 clique。 | 全部 rank 均已发射完各自全部 CE 与普通内核计划后，才统一记录 `finishedEvent`、推进 `deviceStream` 及 `launchOrder`。 |
+
+##### 3. 与方式 1 结合时的两个典型行为
+
+1. **同组混合「CE 集合 + 普通内核」自动分轮对齐**：若 4 卡在同一个组里先调 1 次 `ncclAlltoAll()`（方式 1）再调 1 次 `ncclAllReduce()`（普通内核），每张卡的 `planQueue` 都有 `[plan0(isCeColl=true), plan1(isCeColl=false)]`。在 `NCCL_LAUNCH_MODE=GROUP` 下，第 1 轮 4 卡齐步提交 `ncclLaunchCeColl()`（轮末 `sum(x)=4`），第 2 轮 4 卡齐步提交 `ncclLaunchKernel()`（轮末 `sum(x)=0`），第 3 轮齐步 `ncclLaunchFinish()`。
+2. **计划数不对称时的空轮次（`plan == nullptr`）**：若某次混合组里 rank 0 产出 2 个 plan（例如 1 个 CE 计划 + 1 个非对称 P2P 计划），而 rank 1 只有 1 个 CE 计划，第 1 轮后 `sum(x) = 1 != 0`，rank 1 在第 2 轮仍会进入 `moreRounds == true`，弹出 `plan == nullptr`、跳过发射与 `After`、直接贡献 `x = 0` 参与同步，直到第 3 轮与 rank 0 一起进入 `ncclLaunchFinish()`。此外，注意 `ncclLaunchKernelBefore_NoUncapturedCuda()` 的命名约束：非图捕获模式下，它不允许在屏障内部调用额外未捕获 CUDA API（普通内核仅写主机 `workFifoBuf`，方式 1 则直接返回），避免同进程多线程在屏障内争抢 CUDA 驱动全局锁。 [Before 注释与实现](../../src/enqueue.cc#L1151-L1153) · [无未捕获 CUDA 入口](../../src/enqueue.cc#L1552-L1558) · [After 入口](../../src/enqueue.cc#L1666-L1673)
+
+至此，方式 1（零线程块集合复制）从窗口注册、准入判定、地址与同步机制到进阶发射调度的整条链路已全部闭环。如果整次集合调用在[图 7](#two-level-ce-selection) 的第一关未命中方式 1（例如未注册对称窗口、跨节点通信或未开启 `NCCL_CTA_POLICY_ZERO`），集合会拆成逐对端任务或进入常规集合调度；接下来第 3 节切入**方式 2**，看同机 `p2pTransport` 如何在连接层面借助 CPU 发送代理和复制引擎搬运协议槽。
 
 <a id="p2p-ce-path"></a>
 
@@ -477,16 +584,16 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 
 | 方式 2 的检查项 | 满足条件时 | 条件未满足时 |
 | --- | --- | --- |
-| **本次确实有一笔常规的对端发送** | `AlltoAll`、`Gather`、`Scatter` 拆成 `ncclTaskP2p`，或常规集合算法在某通道安排了向对端发送。收发任务由 `ncclProxySaveOp()` 找到该连接。 | `count=0` 提前结束，单 rank 或发给自身走本地路径，无发送的一端只处理接收。整次集合若选中方式 1，由 `ncclLaunchCeColl()` 提交，流程不经过该连接的复制代理。 |
-| **该发送选中 `p2pTransport`，可直接访问对端 GPU** | `selectTransport()` 按对端、通道和方向选连接，GPU 点对点拓扑检查成功。 | 需要中间 GPU（`intermediateRank != -1`）时，启用复制会使 `p2pCanConnect()` 拒绝该路径。拓扑判定应选网络时也会拒绝。选中 `netTransport` 或共享内存等连接后，执行对应传输，跨机 InfiniBand/RoCE 示例走网卡。 |
+| **本次确实有一笔常规的对端发送** | `AlltoAll`、`Gather`、`Scatter` 拆成 `ncclTaskP2p`，或常规集合算法在某通道安排了向对端发送。收发任务由 `ncclProxySaveOp()` 找到该连接。 | `count=0` 提前结束，单 rank 或发给自身走本地路径，无发送的一端只处理接收。整次集合若选中方式 1，由 `ncclLaunchCeColl()` 提交；若命中对称窗口内核（`collSymTaskQueue`），也不经过该连接的复制代理。 |
+| **该发送选中 `p2pTransport`，可直接访问对端 GPU 且同机共享内存可用** | `selectTransport()` 按对端、通道和方向选连接，GPU 点对点拓扑检查成功，且两端能通过同机 POSIX 共享内存交换 `sendMem`/`recvMem`。 | 需要中间 GPU（`intermediateRank != -1`）时，启用复制会使 `p2pCanConnect()` 拒绝该路径。拓扑判定应选网络时也会拒绝。由于 `useMemcpy=1` 在 `p2pSendProxySetup()` 与 `p2pRecvConnect()` 中通过同机 POSIX SHM 共享控制区（`ncclShmAllocateShareableBuffer()` / `ncclShmImportShareableBuffer()`），跨主机的 MNNVL 连接无法导入对端 SHM，因此方式 2 仅适用于同主机 GPU 间。选中 `netTransport` 或共享内存等连接后，执行对应传输，跨机 InfiniBand/RoCE 示例走网卡。 |
 | **初始化时设置 `NCCL_P2P_USE_CUDA_MEMCPY=1`，且成功建立 GPU 点对点写连接** | 发送回调为 `p2pSendProxyProgress()`。建连时将对端协议地址保存为 `recvFifo`，把本卡发送协议地址换成 `ceDevBuff`。 | 默认关闭时，GPU 点对点传输由内核搬运。开关开启但建连仍收到读模式时，`p2pSendConnect()` 的读模式检查可以直接报错，见下文的收端连接说明。 |
-| **最终协议为 `NCCL_PROTO_SIMPLE`，本笔数据确实使用协议槽** | 逐对端任务通过 `addP2pToPlan()` 选协议。常规集合任务由集合算法调优选协议，`calcCollChunking()` 把它写入代理任务。发送内核把有效数据写进协议槽后，代理可提交设备到设备复制。 | `p2pSendProxyProgress()` 发现 `p != NCCL_PROTO_SIMPLE` 就跳过 CUDA 复制。若所选算法、连接或直接用户缓冲区路径绕开这套协议槽，这笔也不会经该回调完成方式 2。 |
+| **最终协议为 `NCCL_PROTO_SIMPLE`，本笔数据确实使用协议槽** | 逐对端任务通过 `addP2pToPlan()` 选协议。常规集合任务由集合算法调优选协议，`calcCollChunking()` 把它写入代理任务。发送内核把有效数据写进协议槽后，代理可提交设备到设备复制。 | `p2pSendProxyProgress()` 发现 `p != NCCL_PROTO_SIMPLE` 就跳过 CUDA 复制（逐对端路径会跳过 `NCCL_PROTO_LL`，常规集合还会跳过 NVLink 上常见的 `NCCL_PROTO_LL128`）。若所选算法、连接或直接用户缓冲区路径绕开这套协议槽，这笔也不会经该回调完成方式 2。 |
 
-[空任务与单 rank](../../src/enqueue.cc#L2548-L2571) · [集合实现分派](../../src/enqueue.cc#L2573-L2612) · [按对端选择传输](../../src/transport.cc#L14-L37) · [GPU 对等连接检查](../../src/transport/p2p.cc#L122-L141) · [开关与回调](../../src/transport/p2p.cc#L1127-L1144) · [写连接的槽地址](../../src/transport/p2p.cc#L485-L520) · [逐对端协议选择](../../src/enqueue.cc#L806-L835) · [集合代理协议](../../src/enqueue.cc#L2127-L2149) · [放入代理队列](../../src/proxy.cc#L565-L581) · [协议检查与复制](../../src/transport/p2p.cc#L762-L792)
+[空任务与单 rank](../../src/enqueue.cc#L2548-L2571) · [集合实现分派](../../src/enqueue.cc#L2573-L2612) · [按对端选择传输](../../src/transport.cc#L14-L37) · [GPU 对等连接检查](../../src/transport/p2p.cc#L122-L141) · [开关与回调](../../src/transport/p2p.cc#L1127-L1144) · [写连接的槽地址与 SHM 导入](../../src/transport/p2p.cc#L485-L537) · [控制区 SHM 分配](../../src/transport/p2p.cc#L636-L643) · [逐对端协议选择](../../src/enqueue.cc#L806-L835) · [集合代理协议](../../src/enqueue.cc#L2127-L2149) · [放入代理队列](../../src/proxy.cc#L565-L581) · [协议检查与复制](../../src/transport/p2p.cc#L762-L792)
 
-**写模式要看接收端返回的连接信息。** `p2pSendSetup()` 在启用复制时强制自己的 `useRead=0`，但 `p2pRecvSetup()` 仍把 `p2pGetInfo()` 的结果写进返回给发送端的 `info->read`。如果接收端返回 `read=1`，`p2pSendConnect()` 在复制模式没有 `sendDevMem`，会走源码中的错误分支。同计算能力为 8.0 的 GPU 经 NVLink 时，拓扑代码默认可能选读模式。对此应让各进程设置 `NCCL_P2P_READ_ENABLE=0`，使建连双方均选写模式。 [读取设置](../../src/transport/p2p.cc#L308-L321) · [读模式的默认拓扑条件](../../src/graph/paths.cc#L368-L372) · [发送建连参数](../../src/transport/p2p.cc#L360-L423) · [接收端返回信息](../../src/transport/p2p.cc#L429-L479) · [交换信息后调用发送侧连接函数](../../src/transport.cc#L175-L216) · [发送侧读模式检查](../../src/transport/p2p.cc#L485-L512)
+**写模式要看接收端返回的连接信息。** `p2pSendSetup()` 在启用复制时强制自己的 `useRead=0`，但 `p2pRecvSetup()` 仍把 `p2pGetInfo()` 的结果写进返回给发送端的 `info->read`，且在 `info->read == 1` 时甚至不会在接收端 `recvDevMem` 中为 `NCCL_PROTO_SIMPLE` 分配协议缓冲区。如果接收端返回 `read=1`，`p2pSendConnect()` 在复制模式没有 `sendDevMem`，会走源码中的错误分支返回 `ncclInternalError`。同计算能力为 8.0 的 GPU 经 NVLink 时，拓扑代码默认可能选读模式。对此应让各进程设置 `NCCL_P2P_READ_ENABLE=0`，使建连双方均选写模式。 [读取设置](../../src/transport/p2p.cc#L308-L321) · [读模式的默认拓扑条件](../../src/graph/paths.cc#L368-L372) · [发送建连参数](../../src/transport/p2p.cc#L360-L423) · [接收端返回信息](../../src/transport/p2p.cc#L429-L479) · [交换信息后调用发送侧连接函数](../../src/transport.cc#L175-L216) · [发送侧读模式检查](../../src/transport/p2p.cc#L485-L512)
 
-**逐对端协议算例。** 以已拆成 `ncclTaskP2p` 的 `Scatter` 为例。跨机场景中，假设该次计划的 `nChannelsMax=4`，每个发送通道均有低延迟缓冲区，并使用默认 `NCCL_P2P_LL_THRESHOLD=16384`。判定阈值是 `4 × 16384 = 65536` 字节。root 发给某个 rank 的数据段为 32 KiB 时选 `NCCL_PROTO_LL`，机内这笔跳过 CUDA 复制；数据段为 256 KiB 时选 `NCCL_PROTO_SIMPLE`，满足机内写连接和开关条件才提交设备到设备复制。比较的是**发给某一个 rank 的数据段大小**，它与 root 发送缓冲区的总长是两个量。这个阈值属于 `addP2pToPlan()`。`ncclCeScatter()` 走集合复制，常规 `AllGather` 走集合算法调优，两者都不用这条逐对端消息阈值。 [默认值](../../src/enqueue.cc#L779-L780) · [按方向选协议](../../src/enqueue.cc#L806-L838) · [代理跳过低延迟协议](../../src/transport/p2p.cc#L762-L782)
+**逐对端协议算例。** 以已拆成 `ncclTaskP2p` 的 `Scatter` 为例。跨机场景中，假设该次计划的 `nChannelsMax=4`，每个发送通道均有低延迟缓冲区，并使用默认 `NCCL_P2P_LL_THRESHOLD=16384`。判定阈值是 `4 × 16384 = 65536` 字节。root 发给某个 rank 的数据段为 32 KiB 时选 `NCCL_PROTO_LL`，机内这笔跳过 CUDA 复制；数据段为 256 KiB 时选 `NCCL_PROTO_SIMPLE`，满足机内写连接和开关条件才提交设备到设备复制。比较的是**发给某一个 rank 的数据段大小**，它与 root 发送缓冲区的总长是两个量。这个阈值属于 `addP2pToPlan()`（逐对端仅在 `LL` 与 `Simple` 之间选择）。`ncclCeScatter()` 走集合复制，常规 `AllGather` 走集合算法调优（可在 `LL`、`LL128`、`Simple` 之间选择），两者都不用这条逐对端消息阈值。 [默认值](../../src/enqueue.cc#L779-L780) · [按方向选协议](../../src/enqueue.cc#L806-L838) · [代理跳过非 Simple 协议](../../src/transport/p2p.cc#L762-L782)
 
 <a id="collectives-using-p2p-ce"></a>
 
@@ -499,21 +606,21 @@ cudaMemcpyBatchAsync(params->dsts, params->srcs, params->sizes, params->numOps,
 | `AlltoAll` | **有条件支持。** 常规 `p2pTaskAppend()` 拆出的逐目标发送使用 `connIndex=1`。本机直达对端的 Simple 写连接可用复制引擎。 | 整次调用若选方式 1，则进入集合复制。发送给自己的段走本地复制，发送到跨机网络对端的段走网络分支。 |
 | `Gather` | **有条件支持。** 常规路径由非根 rank 向根 rank 发送，合格的本机发送连接使用 `connIndex=1`。 | 整次调用若选方式 1，则走集合复制。根 rank 自己的段属于本地数据，跨机送往根 rank 的段由网络后端处理。 |
 | `Scatter` | **有条件支持。** 常规路径由根 rank 向各目标发送，合格的本机发送连接使用 `connIndex=1`。 | 整次调用若选方式 1，则走集合复制。非根 rank 的任务是接收，该发送侧复制由对端的根 rank 推进。根发往自身或网络对端的片段各自走本地或网络路径。 |
-| `AllGather` | **有条件支持。** 常规 `collTaskAppend()` 保留集合任务。以环形 Simple 为例，合格的本机后继发送使用 `connIndex=0`，包含本 rank 数据的发送和收到数据后的转发。 | 整次调用若选方式 1，则走集合复制。常规执行若挑到低延迟协议，或实际数据路径未使用这种 GPU 对等协议槽，则不会在这条回调里提交复制。 |
-| `Broadcast` | **有条件支持。** 方式 1 无广播入口。常规环形 Simple 实现按 `ncclPatternPipelineFrom`，根和中间转发 rank 向下一跳的合格本机发送使用 `connIndex=0`。 | 流水末端只接收，`NeedProxy()` 对该 rank 的发送方向返回假；所用协议、连接不符合共同条件的发送走各自的路径。 |
-| `AllReduce` | **有条件支持。** 以常规环形 Simple 为例，`ncclPatternRingTwice` 中传递归约中间结果及传播已归约数据的本机发送，用 `connIndex=0`。 | 归约由 GPU 集合内核计算。选择其他算法时，按实际发送连接判断；例如通过 NVLink 多播而未走此协议槽的搬运不进该回调。 |
-| `ReduceScatter` | **有条件支持。** 以常规环形 Simple 为例，初始块发送和 `recvReduceSend()` 之后的转发若使用合格本机连接，则走 `connIndex=0`。 | 最后的 `recvReduceCopy()` 在本卡写回归约结果，该阶段没有向下一跳发送。归约过程由 GPU 内核执行。 |
-| `Reduce` | **有条件支持。** 以常规环形 Simple 为例，`ncclPatternPipelineTo` 中非根 rank 向下一跳发送或归约后转发，合格本机连接使用 `connIndex=0`。 | 根 rank 做最后的接收归约与写回，流水到根就结束，`NeedProxy()` 在根的发送方向返回假。 |
+| `AllGather` | **有条件支持。** 常规 `collTaskAppend()` 保留集合任务。以环形 Simple 为例，合格的本机后继发送使用 `connIndex=0`，包含本 rank 数据的发送和收到数据后的转发。 | 整次调用若选方式 1，则走集合复制。常规执行若选到 `NCCL_PROTO_LL`/`LL128`，或因注册了对称窗口而被 `ncclMakeSymmetricTaskList()` 分流至对称内核（`collSymTaskQueue`），或选用 NVLS 等未使用此协议槽的路径，则不会在这条回调里提交复制。 |
+| `Broadcast` | **有条件支持。** 方式 1 无广播入口。常规环形 Simple 实现按 `ncclPatternPipelineFrom`，根和中间转发 rank 向下一跳的合格本机发送使用 `connIndex=0`。 | 流水末端只接收，`NeedProxy()` 对该 rank 的发送方向返回假；选到 `LL`/`LL128`、对称内核或连接不符合共同条件的发送走各自的路径。 |
+| `AllReduce` | **有条件支持。** 以常规环形 Simple 为例，`ncclPatternRingTwice` 中传递归约中间结果及传播已归约数据的本机发送，用 `connIndex=0`。 | 归约由 GPU 集合内核计算。选到 `LL`/`LL128`、对称内核，或选择其他算法（例如通过 NVLink 多播而未走此协议槽）的搬运不进该回调。 |
+| `ReduceScatter` | **有条件支持。** 以常规环形 Simple 为例，初始块发送和 `recvReduceSend()` 之后的转发若使用合格本机连接，则走 `connIndex=0`。 | 最后的 `recvReduceCopy()` 在本卡写回归约结果，该阶段没有向下一跳发送。归约过程由 GPU 内核执行；选到 `LL`/`LL128`、对称内核或 NVLS 时也不进该回调。 |
+| `Reduce` | **有条件支持。** 以常规环形 Simple 为例，`ncclPatternPipelineTo` 中非根 rank 向下一跳发送或归约后转发，合格本机连接使用 `connIndex=0`。 | 根 rank 做最后的接收归约与写回，流水到根就结束，`NeedProxy()` 在根的发送方向返回假；选到 `LL`/`LL128` 时也不提交复制。 |
 
-[常规任务入队](../../src/enqueue.cc#L2573-L2612) · [环形和流水模式](../../src/enqueue.cc#L1985-L2015) · [流水首尾的代理判断](../../src/proxy.cc#L30-L42) · [集合连接槽](../../src/proxy.cc#L587-L602) · [逐对端连接槽](../../src/proxy.cc#L709-L713) · [广播内核](../../src/device/broadcast.h#L34-L69) · [全归约内核](../../src/device/all_reduce.h#L49-L73) · [归约分发内核](../../src/device/reduce_scatter.h#L37-L64) · [归约到根的内核](../../src/device/reduce.h#L27-L62)
+[常规任务入队](../../src/enqueue.cc#L2573-L2612) · [对称内核分流](../../src/scheduler/symmetric_sched.cc#L12-L45) · [环形和流水模式](../../src/enqueue.cc#L1985-L2015) · [流水首尾的代理判断](../../src/proxy.cc#L30-L42) · [集合连接槽](../../src/proxy.cc#L587-L602) · [逐对端连接槽](../../src/proxy.cc#L709-L713) · [广播内核](../../src/device/broadcast.h#L34-L69) · [全归约内核](../../src/device/all_reduce.h#L49-L73) · [归约分发内核](../../src/device/reduce_scatter.h#L37-L64) · [归约到根的内核](../../src/device/reduce.h#L27-L62)
 
 **已选方式 2，但当前尚未调用 `cudaMemcpyAsync()`。** 即使连接和协议都通过检查，代理仍要等发送内核发布当前槽。源码要求还有未提交的步骤、在途槽没有占满，并且发送侧 `ceRecvMem->tail > sub->base + sub->transmitted`。没满足时当前轮继续等待，之后进度推进可以提交。这个状态与「协议检查直接跳过复制」不同。 [代理跳过非 Simple、等待进度和提交复制](../../src/transport/p2p.cc#L762-L792)
 
 **常规 `AllGather` 走环形算法和 Simple 协议时，函数这样接起来。**
 
-1. `scheduleCollTasksToPlan()` 既创建集合内核工作，也给各通道登记代理操作。`calcCollChunking()` 将 `ncclPatternRing` 和 `NCCL_PROTO_SIMPLE` 传给代理。GPU 仍运行环形 `AllGather` 的收集和转发内核。 [环形模式](../../src/enqueue.cc#L2000-L2005) · [代理协议与模式](../../src/enqueue.cc#L2127-L2149) · [登记内核工作和代理操作](../../src/enqueue.cc#L704-L727) · [环形内核](../../src/device/all_gather.h#L37-L70)
+1. `scheduleCollTasksToPlan()` 既创建集合内核工作，也给各通道登记代理操作。`calcCollChunking()` 将 `ncclPatternRing` 和 `NCCL_PROTO_SIMPLE` 传给代理（环形 Simple 下可设 `chunkSteps = 4`、`sliceSteps = 2`）。GPU 仍运行环形 `AllGather` 的收集和转发内核。 [环形模式](../../src/enqueue.cc#L2000-L2005) · [代理协议与模式](../../src/enqueue.cc#L2127-L2149) · [登记内核工作和代理操作](../../src/enqueue.cc#L704-L727) · [环形内核](../../src/device/all_gather.h#L37-L70)
 2. `ncclProxySaveOp()` 对 `ring->next` 调用 `SaveProxy(..., proxySend, ..., 0, ...)`，从这个发送连接取回调。建连选了 `p2pTransport` 且开启复制时，`p2pSendConnect()` 把该连接的 `proxyProgress` 绑定到 `p2pSendProxyProgress()`。 [建立环形连接](../../src/transport/generic.cc#L18-L25) · [查连接回调](../../src/proxy.cc#L565-L602) · [绑定回调](../../src/transport/p2p.cc#L504-L520) · [安装复制回调](../../src/transport/p2p.cc#L1134-L1144)
-3. `p2pSendProxyProgress()` 检查 `args->protocol` 和当前槽的就绪进度，随后在 `ceDevBuff` 和 `recvFifo` 之间提交 `cudaMemcpyAsync()`。假设两机各两卡，一个通道的环是 `0 → 1 → 2 → 3 → 0`，rank 0、1 同机且 2、3 同机，那么合格的 `0 → 1`、`2 → 3` 可用方式 2，`1 → 2`、`3 → 0` 的跨机发送仍经网络后端。 [代理的协议与槽条件](../../src/transport/p2p.cc#L750-L798) · [网络代理](../../src/transport/net.cc#L1313-L1323)
+3. `p2pSendProxyProgress()` 检查 `args->protocol` 和当前槽的就绪进度，随后在 `ceDevBuff` 和 `recvFifo` 之间提交 `cudaMemcpyAsync()`，并按 `args->sliceSteps` 推进步骤。假设两机各两卡，一个通道的环是 `0 → 1 → 2 → 3 → 0`，rank 0、1 同机且 2、3 同机，那么合格的 `0 → 1`、`2 → 3` 可用方式 2，`1 → 2`、`3 → 0` 的跨机发送仍经网络后端。 [代理的协议与槽条件](../../src/transport/p2p.cc#L750-L798) · [网络代理](../../src/transport/net.cc#L1313-L1323)
 
 <a id="p2p-ce-reducecopy-collectives"></a>
 
@@ -607,9 +714,9 @@ if (plan->isCeColl) {
 #### 3.4.1 GPU 0 的发送内核怎样把 `sendbuff` 写进 `ceDevBuff`
 
 1. **取出本通道的发送工作。** 完成[图 9 的内核启动](#p2p-ce-kernel-launch)后，`runSend<ProtoSimple<1,1>>()` 收到本通道的 `ncclDevWorkP2p`。它用 `work->sendAddr` 初始化发送原语，再用 `cursor` 依次处理本通道的数据块。 [按通道调整范围](../../src/device/sendrecv.h#L66-L83) · [发送循环](../../src/device/sendrecv.h#L15-L29)
-2. **把本轮源、目的地址写进指针表。** `runSend()` 调用 `directSend(cursor, cursor, n)`，进入 `genericOp<0, 1, 0, 1, Input, -1>()`。这里有一个应用输入、一个发送连接，没有应用输出。线程组的 `tid == 0` 把 `userInput + srcIx + offset` 填入 `srcs[0]`。负责 `RoleWaitSend` 的线程在 `waitPeer()` 读连接的 `head`，等循环协议槽可用，再把 `connEltsFifo + (step % NCCL_STEPS) * connStepSize` 填到 `dsts[0]`。在本路径中 `connEltsFifo` 就是本卡的 `ceDevBuff`。函数名中的 `direct` 允许内核检查直接访问条件，这笔使用协议缓冲区的实际地址由 `waitPeer()` 的槽位分支决定。 [发送内核](../../src/device/sendrecv.h#L15-L29) · [发送包装函数](../../src/device/prims_simple.h#L857-L868) · [发送连接与槽跨度](../../src/device/prims_simple.h#L538-L572) · [等槽位和目标选择](../../src/device/prims_simple.h#L109-L163) · [填写应用地址](../../src/device/prims_simple.h#L228-L237)
+2. **把本轮源、目的地址写进指针表。** `runSend()` 调用 `directSend(cursor, cursor, n)`，进入 `genericOp<0, 1, 0, 1, Input, -1>()`。这里有一个应用输入、一个发送连接，没有应用输出。线程组的 `tid == 0` 把 `userInput + srcIx + offset` 填入 `srcs[0]`。负责 `RoleWaitSend` 的线程在 `waitPeer()` 读连接的 `head`，等循环协议槽可用，再把 `connEltsFifo + (step % NCCL_STEPS) * connStepSize` 填到 `dsts[0]`。在本路径中 `connEltsFifo` 就是本卡的 `ceDevBuff`。函数名中的 `direct` 允许内核检查直接访问条件，这笔使用协议缓冲区的实际地址由 `waitPeer()` 的槽位分支决定。 [发送内核](../../src/device/sendrecv.h#L15-L29) · [发送包装函数](../../src/device/prims_simple.h#L863-L865) · [发送连接与槽跨度](../../src/device/prims_simple.h#L538-L572) · [等槽位和目标选择](../../src/device/prims_simple.h#L109-L163) · [填写应用地址](../../src/device/prims_simple.h#L228-L237)
 3. **GPU 工作线程真正读写字节。** `subBarrier()` 使参与搬运的线程在指针准备好后再使用指针表。然后 `genericOp()` 调用 `reduceCopy()`。在这一笔纯发送中，它拿到一个源和一个目的，执行复制。 `reduceCopyPacks()` 按线程束和线程编号分配数据范围，用 `ld_volatile_global()` 从 `srcs[0]` 读入 `acc[u]`，再用 `st_global()` 写到 `dsts[0]`。**因此实际复制的是 GPU 0 的线程从应用显存读，再向 GPU 0 的中转显存写。** [工作线程和同步](../../src/device/prims_simple.h#L193-L237) · [调用 `reduceCopy()`](../../src/device/prims_simple.h#L266-L294) · [线程分地址](../../src/device/common_kernel.h#L41-L55) · [读数据](../../src/device/common_kernel.h#L81-L98) · [写数据](../../src/device/common_kernel.h#L154-L176)
-4. **写好后再通知代理。** `waitPeer()` 在搬数据之前先写 `connFifo[step % NCCL_STEPS].size`。整个槽填好后，`barrier()` 汇合线程，`postPeer()` 在发送侧执行系统域内存栅栏并推进 `ceRecvMem->tail`。代理同时看到进度到达和该槽的字节数，才可开始读这个槽。 [记录长度](../../src/device/prims_simple.h#L122-L125) · [搬运后同步](../../src/device/prims_simple.h#L293-L295) · [发布发送进度](../../src/device/prims_simple.h#L172-L180) · [发送进度指针绑定](../../src/transport/p2p.cc#L504-L512)
+4. **写好后再通知代理。** 仅在方式 2 下，`p2pSendConnect()` 会把 `send->conn.connFifo` 绑定到发送端锁页主机内存（`ncclCudaHostCalloc()` 分配的 `ceRecvMem->connFifo`），从而在设备端开启 `ConnFifoEnabled`；`waitPeer()` 在搬数据之前先写 `connFifo[step % NCCL_STEPS].size`。整个槽填好后，`barrier()` 汇合线程，`postPeer()` 在发送侧执行系统域内存栅栏 `fence_acq_rel_sys()` 并推进 `ceRecvMem->tail`，确保 `ceDevBuff` 数据与 `connFifo.size` 对 CPU 代理和复制引擎可见后才发布进度。 [记录长度](../../src/device/prims_simple.h#L122-L125) · [搬运后同步](../../src/device/prims_simple.h#L293-L295) · [发布发送进度](../../src/device/prims_simple.h#L172-L180) · [发送进度指针绑定](../../src/transport/p2p.cc#L504-L512)
 
 #### 3.4.2 CPU 代理调用 `cudaMemcpyAsync()`，并通知 GPU 1
 
@@ -621,11 +728,11 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
                 size, cudaMemcpyDeviceToDevice, resources->stream);
 ```
 
-`buffSlot = (sub->base + sub->transmitted) % NCCL_STEPS`，`stepSize = proxyState->buffSizes[NCCL_PROTO_SIMPLE] / NCCL_STEPS` 是相邻协议槽的字节距离。这里交给复制引擎的目的地址是接收 GPU 的**协议槽**。`cudaEventQuery()` 返回成功后，代理才把 `sub->base + sub->done` 写入共享控制区的 `recvMem.tail`。这份进度与发送端的 `ceRecvMem->tail` 分别表示「发送槽已写好」和「接收槽已填好」。两个缓冲区的数据都在 GPU 显存，共享控制区传的是进度。 [协议、槽位、复制和事件](../../src/transport/p2p.cc#L750-L798) · [控制区分配](../../src/transport/p2p.cc#L626-L643)
+`buffSlot = (sub->base + sub->transmitted) % NCCL_STEPS`，`stepSize = proxyState->buffSizes[NCCL_PROTO_SIMPLE] / NCCL_STEPS` 是相邻协议槽的字节距离。逐对端点对点路径中 `chunkSteps = sliceSteps = 1`，每次复制对应一个槽；常规环形 Simple 集合中 `sliceSteps` 可大于 `1`（例如 `2`），代理仍以 `buffSlot * stepSize` 为起点搬运 `connFifo[buffSlot].size` 字节，并按 `args->sliceSteps` 推进 `sub->transmitted` 与 `sub->done`。这里交给复制引擎的目的地址是接收 GPU 的**协议槽**。`cudaEventQuery()` 返回成功后，代理才把 `sub->base + sub->done` 写入共享控制区的 `recvMem.tail`。这份进度与发送端的 `ceRecvMem->tail` 分别位于不同的内存域：`ceDevBuff` 与 `recvFifo` 在两端 GPU 显存中，`ceRecvMem` 位于发送进程的锁页主机内存（`ncclCudaHostCalloc()`），而 `shm`/`devShm` 位于跨进程的 POSIX 共享内存（`ncclShmAllocateShareableBuffer()` 并映射至两端 GPU 地址空间），分别传递「发送槽已写好」和「接收槽已填好」以及槽位归还信号。另外，`p2pSendProxyProgress()` 在入口将 `args->idle` 设为 `1` 后，提交复制或完成事件时未再清零；若无其他代理操作将其置 `0`，`ncclProxyProgress()` 在每轮轮询末尾会尝试拉取新任务并调用 `sched_yield()`。 [协议、槽位、复制和事件](../../src/transport/p2p.cc#L750-L798) · [控制区分配](../../src/transport/p2p.cc#L626-L643) · [代理空闲让出](../../src/proxy.cc#L975-L988)
 
 #### 3.4.3 GPU 1 的接收内核怎样把协议槽读进 `recvbuff`
 
-1. **接收内核等自己的 `tail`。** `runRecv<ProtoSimple<1,1>>()` 调用 `directRecv(cursor, n)`，进入 `genericOp<1, 0, 1, 0, -1, Output>()`。负责 `RoleWaitRecv` 的线程从 `recv->conn.tail` 轮询接收侧共享的 `recvMem.tail`，等它达到 `step + StepPerSlice`。这个内核可以比代理提交复制更早启动，读的是代理更新后的进度。 [接收内核](../../src/device/sendrecv.h#L32-L46) · [接收包装函数](../../src/device/prims_simple.h#L870-L875) · [接收进度绑定](../../src/transport/p2p.cc#L525-L536) · [读进度与等待](../../src/device/prims_simple.h#L109-L120) · [接收连接加载](../../src/device/prims_simple.h#L486-L516)
+1. **接收内核等自己的 `tail`。** `runRecv<ProtoSimple<1,1>>()` 调用 `directRecv(cursor, n)`，进入 `genericOp<1, 0, 1, 0, -1, Output>()`。负责 `RoleWaitRecv` 的线程从 `recv->conn.tail` 轮询接收侧共享的 `recvMem.tail`，等它达到 `step + StepPerSlice`。这个内核可以比代理提交复制更早启动，读的是代理更新后的进度。 [接收内核](../../src/device/sendrecv.h#L32-L46) · [接收包装函数](../../src/device/prims_simple.h#L873-L875) · [接收进度绑定](../../src/transport/p2p.cc#L525-L536) · [读进度与等待](../../src/device/prims_simple.h#L109-L120) · [接收连接加载](../../src/device/prims_simple.h#L486-L516)
 2. **一对地址的方向和发送侧不同。** `waitPeer()` 把本卡接收协议槽填入 `srcs[0]`，线程组的 `tid == 0` 把 `userOutput + dstIx + offset` 填入 `dsts[0]`。`reduceCopy()` 仍用 GPU 线程的加载和存储。它现在从 GPU 1 的接收协议槽读，把字节写进 GPU 1 的用户 `recvbuff`。 [接收槽指针](../../src/device/prims_simple.h#L126-L163) · [填写输出地址并调用复制](../../src/device/prims_simple.h#L228-L285)
 3. **用完槽后归还发送方。** 线程汇合后，接收侧 `postPeer()` 推进连接的 `head`。收发连接的 `head` 接到同一份共享 `sendMem.head`。发送侧继续推进时用它确认循环槽是否已经可以覆盖。 [接收侧绑定 `head`](../../src/transport/p2p.cc#L531-L536) · [发送侧绑定同一份 `head`](../../src/transport/p2p.cc#L504-L509) · [接收侧加载 `head`](../../src/device/prims_simple.h#L495-L499) · [完成后更新进度](../../src/device/prims_simple.h#L172-L180)
 
@@ -659,11 +766,11 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 
 **如果这笔传输能像方式 1 那样直接搬应用缓冲区，就可以省掉中转。** 关键是两条路径的执行计划不同。方式 1 在整个集合层统一准备对称窗口地址和流同步，因此可以直接提交应用地址。方式 2 在一条已有的收发连接上推进：代理拿到的是固定协议槽的地址，发送内核按步骤发布槽，接收内核会按照接收进度从协议槽读出数据。要加入点对点的直接复制，需要让代理拿到本次的可访问对端应用地址，同时用新的完成顺序衔接两端用户流和缓冲区寿命。对环形 `AllReduce` 等操作，即使将某一跳替换成直接复制，归约和逐轮转发仍由集合算法执行。 [集合级复制条件](../../src/enqueue.cc#L2573-L2589) · [方式 1 的地址和同步](../../src/ce_coll.cc#L434-L470) · [方式 2 的协议槽和控制指针](../../src/transport/p2p.cc#L504-L512) · [环形归约步骤](../../src/device/all_reduce.h#L49-L73)
 
-这个区别在两机四卡算例中尤其明显。对机内合格的发送，方式 2 可以替换跨 GPU 的一跳；同一次集合调用中的跨机发送仍按网络连接推进。某些已注册的点对点连接也可用 GPU 内核的 `DirectRead`、`DirectWrite` 访问对端应用区，那条设备端分支的搬运者仍是 GPU 内核。 [两机四卡算例](#mixed-node-p2p-copy-engine) · [点对点注册与地址选择](../../src/enqueue.cc#L872-L888) · [设备直接访问与协议槽分支](../../src/device/prims_simple.h#L141-L158)
+这个区别在两机四卡算例中尤其明显。对机内合格的发送，方式 2 可以替换跨 GPU 的一跳；同一次集合调用中的跨机发送仍按网络连接推进。某些已注册的点对点连接也可用 GPU 内核的 `DirectRead`、`DirectWrite` 访问对端应用区，那条设备端分支的搬运者仍是 GPU 内核；但启用 `NCCL_P2P_USE_CUDA_MEMCPY=1` 时，`ncclCommRegister()` 与 `ncclCommGraphRegister()` 会主动跳过注册，且 `p2pSendConnect()`、`p2pRecvConnect()` 不会绑定 `ptrExchange`，因此该直接访问路径与方式 2 互斥。 [两机四卡算例](#mixed-node-p2p-copy-engine) · [点对点注册与地址选择](../../src/enqueue.cc#L872-L888) · [设备直接访问与协议槽分支](../../src/device/prims_simple.h#L141-L158) · [跳过注册与未绑定 `ptrExchange`](../../src/transport/p2p.cc#L506-L546)
 
 ### 3.6 怎样核对这笔发送是否提交了复制
 
-连接日志中的 `via P2P/CUMEM/CE` 或 `via P2P/IPC/CE` 反映发送连接已配置复制模式。要确认某笔数据进入 `cudaMemcpyAsync()`，还需核对该笔发送选用的协议，或查看 CUDA 运行轨迹。该开关也会使此版本的 `ncclCommRegister()`、`ncclCommGraphRegister()` 跳过用户缓冲区注册，需要把这一点纳入性能对比。 [连接日志](../../src/transport/p2p.cc#L382-L399) · [用户缓冲区注册](../../src/register/register.cc#L116-L135)
+连接日志中的 `via P2P/CUMEM/CE`、`via P2P/MNNVL/CE` 或 `via P2P/IPC/CE` 反映发送连接已配置复制模式；即使两张 GPU 位于同一进程（`P2P_SAME_PID`），启用复制后也会关闭 `P2P_DIRECT` 分支并输出带 `/CE` 的日志。要确认某笔数据进入 `cudaMemcpyAsync()`，还需核对该笔发送选用的协议是否为 `NCCL_PROTO_SIMPLE`，或查看 CUDA 运行轨迹。该开关也会使此版本的 `ncclCommRegister()`、`ncclCommGraphRegister()` 跳过用户缓冲区注册，需要把这一点纳入性能对比。 [连接日志与关闭 `P2P_DIRECT`](../../src/transport/p2p.cc#L382-L401) · [用户缓冲区注册](../../src/register/register.cc#L116-L135)
 
 <a id="p2p-sm-vs-ce"></a>
 
@@ -685,7 +792,7 @@ cudaMemcpyAsync(resources->recvFifo + buffSlot * stepSize,
 
 **本表比较方式 2 和方式 3，两者都有 GPU 收发内核。** 方式 3 由发送内核执行跨卡写；方式 2 由发送内核先填本卡槽，再由复制引擎跨卡，接收侧仍由 GPU 内核把槽里的数据写入应用区。因此 **方式 2 仍占用两端的 SM，卸载的是中间的跨卡搬运**。这里的有效字节数来自软件路径，SM 占用率和耗时需实测。要对照方式 1 的零通信线程块入口，以及方式 2 两个内核各自做什么，见[组提交分支与内核职责](#p2p-ce-sm-scope)。
 
-本例限定为 Simple 写连接且使用协议缓冲区。若开启复制开关但这笔选择 `NCCL_PROTO_LL`，代理会跳过 CUDA 复制，GPU 内核继续按所用协议搬运。若选择直接访问已注册的用户缓冲区，实际地址以对应的直接访问分支为准。 [协议判断](../../src/transport/p2p.cc#L762-L772) · [直接访问分支](../../src/device/prims_simple.h#L141-L163)
+本例限定为 Simple 写连接且使用协议缓冲区。若开启复制开关但这笔选择 `NCCL_PROTO_LL` 或 `NCCL_PROTO_LL128`，代理会在 `p != NCCL_PROTO_SIMPLE` 处跳过 CUDA 复制；由于 `p2pSendConnect()` 只把 `buffs[NCCL_PROTO_SIMPLE]` 换成本卡 `ceDevBuff`，`buffs[NCCL_PROTO_LL]` 与 `buffs[NCCL_PROTO_LL128]` 仍指向对端显存（并通过内联标记与共享 `sendMem.head` 同步），GPU 内核会继续直接经对端协议缓冲区搬运。若选择直接访问已注册的用户缓冲区，实际地址以对应的直接访问分支为准。 [协议判断](../../src/transport/p2p.cc#L762-L772) · [仅替换 Simple 槽地址](../../src/transport/p2p.cc#L494-L512) · [直接访问分支](../../src/device/prims_simple.h#L141-L163)
 
 <a id="p2p-net-rdma-selection"></a>
 

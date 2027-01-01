@@ -20,7 +20,7 @@
 <text x="876" y="304" font-size="18" font-weight="700" fill="#8b4a10" text-anchor="start">否</text>
 <rect x="36" y="431" width="492" height="145" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
 <text x="53" y="461" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">进入逐笔路径 · 捕获到 CUDA 图</text>
-<text x="53" y="490" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:290–302</text>
+<text x="53" y="490" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:290–303</text>
 <text x="53" y="517" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">逐项 cudaMemcpyAsync(..., cudaMemcpyDeviceToDevice, stream)。</text>
 <text x="53" y="544" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">复制在 CUDA 图执行时发生。</text>
 <path d="M912 403L1150 460L912 517L674 460Z" fill="#fff0d8" stroke="#dfb986" stroke-width="1.7"/>
@@ -37,7 +37,7 @@
 <text x="598" y="439" font-size="18" font-weight="700" fill="#8b4a10" text-anchor="start">否</text>
 <rect x="36" y="596" width="492" height="118" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
 <text x="53" y="626" font-size="21" font-weight="700" fill="#205f92" text-anchor="start">调用 cudaMemcpyAsync() · 版本回退</text>
-<text x="53" y="655" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:349–361</text>
+<text x="53" y="655" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">ce_coll.cc:349–363</text>
 <text x="53" y="682" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">循环 i=0…3，每项提交一次设备到设备复制。</text>
 <path d="M278 715V756H599V779" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
 <path d="M912 715V756H601V779" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>

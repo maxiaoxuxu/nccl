@@ -1,0 +1,124 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1615" viewBox="0 0 1200 1615" role="img" aria-labelledby="title desc">
+<title id="title">方式 1 与 NCCL_LAUNCH_ORDER_IMPLICIT=1 的三流依赖对比</title>
+<desc id="desc">NCCL 2.28.9 · 对应文档 2.8.1 节 · 对比普通内核路径与纯 isCeColl 路径在 ncclImplicitOrderLaunch 模式下对 launchOrder、launchEvent 和 deviceStream 的操作差异</desc>
+<defs>
+<marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker>
+<marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker>
+<marker id="warn" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#a34243"/></marker>
+</defs>
+<rect width="1200" height="1615" fill="#eff5fa"/>
+<g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
+<text x="36" y="52" font-size="33" font-weight="700" fill="#19344c" text-anchor="start">方式 1 与 NCCL_LAUNCH_ORDER_IMPLICIT=1 的流依赖对比</text>
+<text x="36" y="84" font-size="18.5" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 2.8.1 节 · 接图 2 的组提交骨架，放开默认 LAUNCH_ORDER_IMPLICIT=0 假设</text>
+
+<!-- Context Box: Before/After bridge -->
+<rect x="36" y="106" width="1128" height="126" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="53" y="136" font-size="21" font-weight="700" fill="#8b4a10" text-anchor="start">为什么要引入 comm-&gt;context-&gt;launchOrder · 同一张 GPU 上存在两个独立通信器</text>
+<text x="53" y="165" font-size="17.5" font-weight="400" fill="#19344c" text-anchor="start">默认关闭时，仅由 comm-&gt;sharedRes-&gt;deviceStream 保证「同一通信器内部」串行；独立通信器 commA 与 commB 各自独立。</text>
+<text x="53" y="192" font-size="17.5" font-weight="400" fill="#19344c" text-anchor="start">开启 NCCL_LAUNCH_ORDER_IMPLICIT=1 后，按 CUcontext 共享 launchOrder 强流，强制同卡跨通信器按提交顺序建边。</text>
+<text x="53" y="219" font-size="16.5" font-weight="400" fill="#425e73" text-anchor="start">以下聚焦 CUDA 12.3+ 且非图捕获（或图捕获且驱动 ≥ 12.9）进入的 ncclImplicitOrderLaunch 模式。</text>
+
+<!-- Step 1: Shared Prepare Phase -->
+<rect x="36" y="252" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="277" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">1</text>
+<text x="88" y="277" font-size="23" font-weight="700" fill="#19344c" text-anchor="start">入向等待（两条路径完全相同）· ncclLaunchPrepare() · enqueue.cc:1503–1517</text>
+
+<rect x="36" y="298" width="1128" height="118" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="328" font-size="20" font-weight="700" fill="#205f92" text-anchor="start">launchStream 同时等待两条内部强流，确保本轮提交晚于前序工作</text>
+<text x="53" y="357" font-size="17.5" font-weight="400" fill="#19344c" text-anchor="start">① 同通信器保序：ncclStreamWaitStream(launchStream, deviceStream, scratchEvent)</text>
+<text x="53" y="384" font-size="16" font-weight="400" fill="#19344c" text-anchor="start">② 跨通信器保序：取 comm-&gt;context-&gt;launchOrder，调 ncclStreamWaitStream(launchStream, launchOrder, scratchEvent)</text>
+
+<path d="M600 417V442H311V465" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+<path d="M600 442H889V465" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+
+<!-- Step 2: Divergence in doLaunches -->
+<rect x="36" y="472" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="497" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">2</text>
+<text x="88" y="497" font-size="23" font-weight="700" fill="#19344c" text-anchor="start">发射阶段分叉 · doLaunches() · group.cc:306–310（关键差异在此产生）</text>
+
+<!-- Left Column: Normal Kernel Path -->
+<rect x="36" y="518" width="546" height="632" rx="12" fill="#f3faf6" stroke="#9ecab9" stroke-width="1.6"/>
+<text x="56" y="550" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">左栏 · 普通内核路径（isCeColl == false）</text>
+
+<rect x="56" y="568" width="506" height="158" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="73" y="597" font-size="19" font-weight="700" fill="#21705c" text-anchor="start">ncclLaunchKernel() · enqueue.cc:1622–1655</text>
+<text x="73" y="625" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">给 cuLaunchKernelEx() 附加驱动启动属性：</text>
+<text x="73" y="651" font-size="15" font-weight="700" fill="#21705c" text-anchor="start">CU_LAUNCH_ATTRIBUTE_LAUNCH_COMPLETION_EVENT</text>
+<text x="73" y="677" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">目标事件 = comm-&gt;sharedRes-&gt;launchEvent</text>
+<text x="73" y="704" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">内核一经在 GPU 上启动即触发 launchEvent（无需等跑完）。</text>
+
+<path d="M309 727V758" fill="none" stroke="#21705c" stroke-width="2.6" marker-end="url(#data)"/>
+
+<rect x="56" y="760" width="506" height="162" rx="9" fill="#ffffff" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="73" y="789" font-size="19" font-weight="700" fill="#19344c" text-anchor="start">ncclLaunchFinish() · enqueue.cc:1700–1743</text>
+<text x="73" y="817" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">① 在 launchStream 尾部记录 finishedEvent。</text>
+<text x="73" y="843" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">② deviceStream 推进到 finishedEvent（同通信器串行）。</text>
+<text x="73" y="869" font-size="15.5" font-weight="700" fill="#21705c" text-anchor="start">③ cudaStreamWaitEvent(launchOrder, launchEvent)</text>
+<text x="73" y="896" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">launchEvent 已被本轮内核记录 → 成功建立出向保序边。</text>
+
+<path d="M309 923V954" fill="none" stroke="#21705c" stroke-width="2.6" marker-end="url(#data)"/>
+
+<rect x="56" y="956" width="506" height="174" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="73" y="985" font-size="19" font-weight="700" fill="#21705c" text-anchor="start">闭环结果 · 同卡下一次其他通信器提交（commB）</text>
+<text x="73" y="1014" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">commB 在 ncclLaunchPrepare() 等待 launchOrder 时：</text>
+<text x="73" y="1041" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• 精准等待 commA 的内核完成启动，避免反序抢占 SM。</text>
+<text x="73" y="1068" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• 无需等 commA 内核执行结束，保留重叠执行机会。</text>
+<text x="73" y="1095" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• CUDA 图捕获（驱动 ≥ 12.9）下事件记录在同图内，自洽。</text>
+
+<!-- Right Column: Pure CE Collective Path -->
+<rect x="618" y="518" width="546" height="632" rx="12" fill="#fff7f5" stroke="#dfb5ad" stroke-width="1.6"/>
+<text x="638" y="550" font-size="21" font-weight="700" fill="#a34243" text-anchor="start">右栏 · 纯方式 1 路径（isCeColl == true）</text>
+
+<rect x="638" y="568" width="506" height="158" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="655" y="597" font-size="19" font-weight="700" fill="#205f92" text-anchor="start">ncclLaunchCeColl() · ce_coll.cc:589–615</text>
+<text x="655" y="625" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">向 launchStream 提交 ncclMemOpSync() 与 CUDA 复制。</text>
+<text x="655" y="651" font-size="15.5" font-weight="700" fill="#a34243" text-anchor="start">不调用 ncclLaunchKernel() / cuLaunchKernelEx()</text>
+<text x="655" y="677" font-size="15.5" font-weight="700" fill="#a34243" text-anchor="start">→ 无任何操作记录 comm-&gt;sharedRes-&gt;launchEvent！</text>
+<text x="655" y="704" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">该事件保持未记录状态，或停留在上一次普通内核。</text>
+
+<path d="M891 727V758" fill="none" stroke="#a34243" stroke-width="2.6" stroke-dasharray="7 5" marker-end="url(#warn)"/>
+
+<rect x="638" y="760" width="506" height="162" rx="9" fill="#ffffff" stroke="#dfb5ad" stroke-width="1.5"/>
+<text x="655" y="789" font-size="19" font-weight="700" fill="#19344c" text-anchor="start">ncclLaunchFinish() · enqueue.cc:1700–1743</text>
+<text x="655" y="817" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">① 在 launchStream 尾部记录 finishedEvent（正常）。</text>
+<text x="655" y="843" font-size="15.5" font-weight="400" fill="#21705c" text-anchor="start">② deviceStream 推进到 finishedEvent（同通信器正常）。</text>
+<text x="655" y="869" font-size="15.5" font-weight="700" fill="#a34243" text-anchor="start">③ 仍调 cudaStreamWaitEvent(launchOrder, launchEvent)</text>
+<text x="655" y="896" font-size="15" font-weight="400" fill="#a34243" text-anchor="start">源码未区分本次是否全为 isCeColl，未改用 finishedEvent。</text>
+
+<path d="M891 923V954" fill="none" stroke="#a34243" stroke-width="2.6" stroke-dasharray="7 5" marker-end="url(#warn)"/>
+
+<rect x="638" y="956" width="506" height="174" rx="9" fill="#fff0ec" stroke="#dfb5ad" stroke-width="1.5"/>
+<text x="655" y="985" font-size="19" font-weight="700" fill="#a34243" text-anchor="start">源码后果 · 跨通信器出向依赖缺失 / 图捕获风险</text>
+<text x="655" y="1014" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• 非图捕获：launchEvent 未记录（直接放行）或为旧事件，</text>
+<text x="655" y="1038" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  后续 commB 的 launchOrder 不会等待本次 CE 集合。</text>
+<text x="655" y="1068" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• 图捕获且驱动 ≥ 12.9：捕获流以 flags=0 等待未在同图内</text>
+<text x="655" y="1092" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  记录的 launchEvent，存在触犯图捕获隔离规则的风险。</text>
+
+<!-- Step 3: Two Safe Cases -->
+<rect x="36" y="1176" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="1201" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">3</text>
+<text x="88" y="1201" font-size="23" font-weight="700" fill="#19344c" text-anchor="start">哪两种情况下方式 1 仍能建立完整出向依赖？</text>
+
+<rect x="36" y="1222" width="550" height="174" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="53" y="1252" font-size="20" font-weight="700" fill="#21705c" text-anchor="start">情况 A · 退入 ncclImplicitOrderSerial</text>
+<text x="53" y="1281" font-size="16" font-weight="400" fill="#19344c" text-anchor="start">触发：图捕获且驱动 &lt; 12.9，或编译 CUDA &lt; 12.3。</text>
+<text x="53" y="1308" font-size="16" font-weight="400" fill="#19344c" text-anchor="start">第 1740 行改等 finishedEvent（不再等 launchEvent）。</text>
+<text x="53" y="1335" font-size="16" font-weight="400" fill="#19344c" text-anchor="start">finishedEvent 在第 1701 行刚记录于 launchStream 尾部，</text>
+<text x="53" y="1362" font-size="16" font-weight="400" fill="#19344c" text-anchor="start">因此同卡跨通信器完全串行，且图捕获语义自洽。</text>
+
+<rect x="614" y="1222" width="550" height="174" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="631" y="1252" font-size="20" font-weight="700" fill="#205f92" text-anchor="start">情况 B · 同组混合「CE 计划 + 普通内核计划」</text>
+<text x="631" y="1281" font-size="16" font-weight="400" fill="#19344c" text-anchor="start">ncclLaunchPrepare() 先排 collCeTaskQueue，再排普通计划。</text>
+<text x="631" y="1308" font-size="16" font-weight="400" fill="#19344c" text-anchor="start">两者提交到同一 launchStream：先跑 CE，后启动普通内核。</text>
+<text x="631" y="1335" font-size="16" font-weight="400" fill="#19344c" text-anchor="start">普通内核在 ncclLaunchKernel() 中正常记录 launchEvent，</text>
+<text x="631" y="1362" font-size="16" font-weight="400" fill="#19344c" text-anchor="start">从而隐含覆盖了前序 CE 计划的完成，出向依赖完整。</text>
+
+<!-- Footer bridge to 2.8.2 -->
+<rect x="36" y="1420" width="1128" height="108" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="53" y="1450" font-size="20" font-weight="700" fill="#19344c" text-anchor="start">前后逻辑衔接 · 本图看单卡纵向保序，图 11 看同进程横向对齐</text>
+<text x="53" y="1479" font-size="16.5" font-weight="400" fill="#19344c" text-anchor="start">2.8.1 解决的是「同一张 GPU 上不同通信器/流的前后次序」（Prepare ↔ Finish 之间的 launchOrder）。</text>
+<text x="53" y="1506" font-size="16.5" font-weight="400" fill="#19344c" text-anchor="start">当同一进程管理多张 GPU 并设 NCCL_LAUNCH_MODE=GROUP 时，doLaunches() 内部的横向轮次屏障见图 11（第 2.8.2 节）。</text>
+
+<text x="36" y="1576" font-size="15.5" font-weight="400" fill="#425e73" text-anchor="start">源码依据：src/enqueue.cc:1396–1415、1505–1517、1622–1630、1700–1746，src/init.cc:417，src/misc/strongstream.cc:33–59。</text>
+</g>
+</svg>

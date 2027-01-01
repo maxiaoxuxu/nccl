@@ -10,7 +10,7 @@
 <text x="53" y="133" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">算例条件 · 首次进入集合复制分支，演示 CUDA 逐笔提交</text>
 <text x="53" y="155" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">四个 rank 位于同一 NVLink 域，comm-&gt;nNodes == 1、symmetricSupport 为真。</text>
 <text x="53" y="177" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">发送与接收窗口均带 NCCL_WIN_COLL_SYMMETRIC，策略为 NCCL_CTA_POLICY_ZERO。</text>
-<text x="53" y="198" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">阻塞式组提交，单用户 stream，无显式外层组，无 CUDA 图捕获。</text>
+<text x="53" y="198" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">阻塞式组提交，单进程单卡，单用户 stream，无外层组，无图捕获；默认 PARALLEL 与 LAUNCH_ORDER_IMPLICIT=0。</text>
 <text x="53" y="219" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">CUDART_VERSION=12060，driverVersion=12080 → ncclCeLaunchBatchOps() 调用 cudaMemcpyAsync()。</text>
 <rect x="36" y="237" width="1128" height="151" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
 <text x="53" y="267" font-size="21" font-weight="700" fill="#19344c" text-anchor="start">读图标记 · 每一行都从左往右读</text>
@@ -188,6 +188,6 @@
 <text x="53" y="2610" font-size="21" font-weight="700" fill="#21705c" text-anchor="start">rank 3 的完成等待通过后，后续工作读取完整接收结果</text>
 <text x="53" y="2639" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">rank 3 的槽 [1] 是 rank 1 写入的，其他槽由其他来源 rank 写入。</text>
 <text x="53" y="2666" font-size="18" font-weight="400" fill="#19344c" text-anchor="start">数据已经写入与调用返回是两个事件。接收端通过完成同步之后才消费完整结果。</text>
-<text x="36" y="2768" font-size="19" font-weight="400" fill="#19344c" text-anchor="start">调用和参数来自 v2.28.9-1 源码，设备执行顺序按 CUDA stream 语义绘制。接口选择见第 2.6.3 节。</text>
+<text x="36" y="2768" font-size="17" font-weight="400" fill="#19344c" text-anchor="start">调用与参数来自 v2.28.9-1 源码，设备执行顺序按 CUDA stream 语义绘制。接口选择见 2.6.3 节，进阶调度见 2.8 节（图 10、图 11）。</text>
 </g>
 </svg>

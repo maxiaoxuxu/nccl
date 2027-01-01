@@ -1,0 +1,161 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="1730" viewBox="0 0 1200 1730" role="img" aria-labelledby="title desc">
+<title id="title">同进程多卡与 NCCL_LAUNCH_MODE=GROUP 的进程内屏障循环</title>
+<desc id="desc">NCCL 2.28.9 · 对应文档 2.8.2 节 · 展示 clique 归组、In/Out 分阶段归约屏障、以及 doLaunches() 如何按轮次协调 isCeColl 与普通内核计划及空轮次</desc>
+<defs>
+<marker id="arrow" markerWidth="11" markerHeight="9" refX="10" refY="4.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L11 4.5L0 9Z" fill="#527188"/></marker>
+<marker id="data" markerWidth="14" markerHeight="12" refX="13" refY="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L14 6L0 12Z" fill="#21705c"/></marker>
+</defs>
+<rect width="1200" height="1730" fill="#eff5fa"/>
+<g font-family="Noto Sans CJK SC, Microsoft YaHei, PingFang SC, sans-serif">
+<text x="36" y="52" font-size="33" font-weight="700" fill="#19344c" text-anchor="start">同进程多卡与 NCCL_LAUNCH_MODE=GROUP 屏障循环</text>
+<text x="36" y="84" font-size="18.5" font-weight="400" fill="#425e73" text-anchor="start">NCCL 2.28.9 · 对应文档 2.8.2 节 · 接图 2 与图 10，放开「单进程单卡 + PARALLEL」默认假设</text>
+
+<!-- Section 1: Clique & Split-phase barrier -->
+<rect x="36" y="106" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="131" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">1</text>
+<text x="88" y="131" font-size="23" font-weight="700" fill="#19344c" text-anchor="start">初始化归组与分阶段归约屏障 · 一套原语同时兼容单线程与多线程</text>
+
+<rect x="36" y="152" width="550" height="222" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="182" font-size="20" font-weight="700" fill="#205f92" text-anchor="start">同进程 Clique 与 comm0 原子字段</text>
+<text x="53" y="211" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• init.cc:926–970：按 hostHash+pidHash 找出同进程兄弟，</text>
+<text x="53" y="235" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  最小 rank 为领头 intraComm0，总数记为 intraRanks。</text>
+<text x="53" y="264" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• group.h:97–112：ncclGroupCommJoin() 将同 clique 相邻</text>
+<text x="53" y="288" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  排列；不同 clique 按 commHash 升序排，防跨通信器死锁。</text>
+<text x="53" y="317" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• comm.h:579–583：intraBarrierCounter / Gate 各自 64 B</text>
+<text x="53" y="341" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  填充隔离；高 32 位存归约和 sum(x)，低位存计数/相位。</text>
+
+<rect x="614" y="152" width="550" height="222" rx="9" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="631" y="182" font-size="20" font-weight="700" fill="#8b4a10" text-anchor="start">为何拆成 In(comm, x) 与 Out(comm) 两半？</text>
+<text x="631" y="211" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• In(comm, x)：原子加 (x &lt;&lt; 32) + 1；末位到达时清零</text>
+<text x="631" y="235" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  counter 并写 gate=(sum(x)&lt;&lt;32)|(phase^1) 开闸。</text>
+<text x="631" y="264" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• Out(comm)：翻转 phase，自旋 5 μs 后 sched_yield() 等</text>
+<text x="631" y="288" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  开闸，返回高 32 位的 sum(x)（任意卡有后续计划则 &gt; 0）。</text>
+<text x="631" y="317" font-size="15.5" font-weight="700" fill="#21705c" text-anchor="start">• 单线程管 4 卡：先调 4 次 In 开闸，再调 4 次 Out 不死锁；</text>
+<text x="631" y="341" font-size="15.5" font-weight="700" fill="#21705c" text-anchor="start">  4 线程各管 1 卡：每线程 1 次 In 后在 Out 汇合同步。</text>
+
+<path d="M600 375V401" fill="none" stroke="#527188" stroke-width="2.3" marker-end="url(#arrow)"/>
+
+<!-- Section 2: Multi-round doLaunches state machine -->
+<rect x="36" y="408" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="433" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">2</text>
+<text x="88" y="433" font-size="23" font-weight="700" fill="#19344c" text-anchor="start">doLaunches() 轮次状态机 · 算例：同进程 rank 0（2 个 plan）与 rank 1（1 个 plan）</text>
+
+<!-- Column Headers -->
+<rect x="36" y="454" width="1128" height="44" rx="7" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="134" y="482" font-size="18" font-weight="700" fill="#19344c" text-anchor="middle">轮次阶段</text>
+<text x="472" y="482" font-size="18" font-weight="700" fill="#205f92" text-anchor="middle">rank 0（plan0: isCeColl，plan1: 内核）</text>
+<text x="938" y="482" font-size="18" font-weight="700" fill="#21705c" text-anchor="middle">rank 1（仅 plan0: isCeColl）</text>
+
+<!-- Phase 0 -->
+<rect x="36" y="508" width="196" height="148" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="50" y="538" font-size="18" font-weight="700" fill="#19344c" text-anchor="start">第 0 阶段 · 准备</text>
+<text x="50" y="566" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">group.cc:270–286</text>
+<text x="50" y="594" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">构造 planQueue</text>
+<text x="50" y="618" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">校验图捕获一致</text>
+
+<rect x="246" y="508" width="452" height="148" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="262" y="538" font-size="17.5" font-weight="700" fill="#205f92" text-anchor="start">ncclLaunchPrepare(rank 0)</text>
+<text x="262" y="565" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">unlaunchedPlansHead → [plan0(CE), plan1(Kernel)]</text>
+<text x="262" y="592" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">collCeTaskQueue 优先排空，CE 计划排在最前。</text>
+<text x="262" y="622" font-size="15.5" font-weight="700" fill="#8b4a10" text-anchor="start">→ ncclCommIntraBarrierIn(comm, 1)  (x = 1)</text>
+
+<rect x="712" y="508" width="452" height="148" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="728" y="538" font-size="17.5" font-weight="700" fill="#205f92" text-anchor="start">ncclLaunchPrepare(rank 1)</text>
+<text x="728" y="565" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">unlaunchedPlansHead → [plan0(CE)]</text>
+<text x="728" y="592" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">第 0 阶段所有成员一律签到 x = 1。</text>
+<text x="728" y="622" font-size="15.5" font-weight="700" fill="#8b4a10" text-anchor="start">→ ncclCommIntraBarrierIn(comm, 1)  (x = 1)</text>
+
+<!-- Barrier Gate 0 -> 1 -->
+<rect x="246" y="668" width="918" height="40" rx="7" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="705" y="694" font-size="17" font-weight="700" fill="#8b4a10" text-anchor="middle">屏障 0 开闸 · Out() 返回 sum(x) = 2 ≠ 0 → 全体 moreRounds = true（进入第 1 轮）</text>
+
+<!-- Round 1: Both launch CE -->
+<rect x="36" y="720" width="196" height="196" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="50" y="750" font-size="18" font-weight="700" fill="#21705c" text-anchor="start">第 1 轮 · 对齐 CE</text>
+<text x="50" y="778" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">group.cc:299–316</text>
+<text x="50" y="806" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">全卡齐步提交</text>
+<text x="50" y="830" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">plan0 (isCeColl)</text>
+<text x="50" y="862" font-size="15" font-weight="700" fill="#8b4a10" text-anchor="start">关键：先调 In()</text>
+<text x="50" y="886" font-size="15" font-weight="700" fill="#8b4a10" text-anchor="start">再调 After_NoCuda</text>
+
+<rect x="246" y="720" width="452" height="196" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="262" y="749" font-size="17.5" font-weight="700" fill="#21705c" text-anchor="start">弹出 plan0（isCeColl == true）</text>
+<text x="262" y="776" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">① Before_NoUncapturedCuda → uploadWork() 早退。</text>
+<text x="262" y="802" font-size="15.5" font-weight="700" fill="#21705c" text-anchor="start">② ncclLaunchCeColl() 提交同步与 CUDA 复制。</text>
+<text x="262" y="830" font-size="15.5" font-weight="700" fill="#8b4a10" text-anchor="start">③ 还有 plan1 → In(comm, 1)  (x = 1)</text>
+<text x="262" y="858" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">④ After_NoCuda() → 登记 plan0-&gt;reclaimer。</text>
+<text x="262" y="886" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">先签到让其他线程提前进入下一轮，不必等回收。</text>
+
+<rect x="712" y="720" width="452" height="196" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="728" y="749" font-size="17.5" font-weight="700" fill="#21705c" text-anchor="start">弹出 plan0（isCeColl == true）</text>
+<text x="728" y="776" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">① Before_NoUncapturedCuda → uploadWork() 早退。</text>
+<text x="728" y="802" font-size="15.5" font-weight="700" fill="#21705c" text-anchor="start">② ncclLaunchCeColl() 提交同步与 CUDA 复制。</text>
+<text x="728" y="830" font-size="15.5" font-weight="700" fill="#8b4a10" text-anchor="start">③ 队列已空 → In(comm, 0)  (x = 0)</text>
+<text x="728" y="858" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">④ After_NoCuda() → 登记 plan0-&gt;reclaimer。</text>
+<text x="728" y="886" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">虽然 rank 1 已无 plan，但仍要听屏障归约结果。</text>
+
+<!-- Barrier Gate 1 -> 2 -->
+<rect x="246" y="928" width="918" height="40" rx="7" fill="#fff0d8" stroke="#dfb986" stroke-width="1.5"/>
+<text x="705" y="954" font-size="17" font-weight="700" fill="#8b4a10" text-anchor="middle">屏障 1 开闸 · Out() 返回 sum(x) = 1 + 0 = 1 ≠ 0 → 全体仍 moreRounds = true（进入第 2 轮）</text>
+
+<!-- Round 2: Asymmetric / Mixed kernel -->
+<rect x="36" y="980" width="196" height="178" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="50" y="1010" font-size="18" font-weight="700" fill="#205f92" text-anchor="start">第 2 轮 · 后续/空轮</text>
+<text x="50" y="1038" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">group.cc:299–316</text>
+<text x="50" y="1066" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">全卡有 plan1 时</text>
+<text x="50" y="1090" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">齐步发射内核；</text>
+<text x="50" y="1114" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">已空者走空轮次。</text>
+
+<rect x="246" y="980" width="452" height="178" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="262" y="1009" font-size="17.5" font-weight="700" fill="#205f92" text-anchor="start">弹出 plan1（isCeColl == false）</text>
+<text x="262" y="1036" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">① uploadWork() 写主机 workFifoBuf（不调 CUDA）。</text>
+<text x="262" y="1062" font-size="15.5" font-weight="700" fill="#205f92" text-anchor="start">② ncclLaunchKernel() 调 cuLaunchKernelEx()。</text>
+<text x="262" y="1090" font-size="15.5" font-weight="700" fill="#8b4a10" text-anchor="start">③ 队列已空 → In(comm, 0)  (x = 0)</text>
+<text x="262" y="1118" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">④ After_NoCuda() → 提交 proxy ops 与 reclaimer。</text>
+
+<rect x="712" y="980" width="452" height="178" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5" stroke-dasharray="7 5"/>
+<text x="728" y="1009" font-size="17.5" font-weight="700" fill="#425e73" text-anchor="start">弹出 plan == nullptr（空轮次对齐）</text>
+<text x="728" y="1036" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">• 跳过 cudaSetDevice / Before / Launch。</text>
+<text x="728" y="1062" font-size="15" font-weight="400" fill="#19344c" text-anchor="start">• 跳过 After_NoCuda()。</text>
+<text x="728" y="1090" font-size="15.5" font-weight="700" fill="#8b4a10" text-anchor="start">• 必须继续签到 → In(comm, 0)  (x = 0)</text>
+<text x="728" y="1118" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">确保同进程所有 rank 走过相同次数的屏障相位。</text>
+
+<!-- Barrier Gate 2 -> Final -->
+<rect x="246" y="1170" width="918" height="40" rx="7" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="705" y="1196" font-size="17" font-weight="700" fill="#21705c" text-anchor="middle">屏障 2 开闸 · Out() 返回 sum(x) = 0 + 0 = 0 → 全体 moreRounds = false（进入最终轮）</text>
+
+<!-- Final Round -->
+<rect x="36" y="1222" width="196" height="120" rx="9" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="50" y="1252" font-size="18" font-weight="700" fill="#21705c" text-anchor="start">最终轮 · 收尾</text>
+<text x="50" y="1280" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">group.cc:317–324</text>
+<text x="50" y="1308" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">退出 clique 循环</text>
+
+<rect x="246" y="1222" width="918" height="120" rx="9" fill="#e5f5ed" stroke="#9ecab9" stroke-width="1.5"/>
+<text x="262" y="1252" font-size="19" font-weight="700" fill="#21705c" text-anchor="start">全体同步执行 cudaSetDevice() → ncclLaunchFinish(comm)</text>
+<text x="262" y="1281" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">各卡记录 finishedEvent、推进 deviceStream 并扇出至其他流；若 IMPLICIT=1 则更新 launchOrder（见图 10）。</text>
+<text x="262" y="1308" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">随后 break 跳出当前 clique，继续处理 groupCommHead 中的下一个 clique（若有）。</text>
+
+<!-- Section 3: Key Constraints & Failure Caveat -->
+<rect x="36" y="1366" width="36" height="34" rx="6" fill="#ffffff" stroke="#b9ccdd" stroke-width="1.5"/>
+<text x="54" y="1391" font-size="19" font-weight="700" fill="#19344c" text-anchor="middle">3</text>
+<text x="88" y="1391" font-size="23" font-weight="700" fill="#19344c" text-anchor="start">工程约束与异常边界</text>
+
+<rect x="36" y="1412" width="550" height="186" rx="9" fill="#e8f3ff" stroke="#a3c6e5" stroke-width="1.5"/>
+<text x="53" y="1442" font-size="19" font-weight="700" fill="#205f92" text-anchor="start">为何 Before 函数命名为 NoUncapturedCuda？</text>
+<text x="53" y="1471" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• enqueue.cc:1552–1558：进入进程内屏障后、发射内核前，</text>
+<text x="53" y="1495" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  非图捕获模式下禁止调额外 CUDA API，防止多线程在屏障</text>
+<text x="53" y="1519" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  内争抢 CUDA 驱动锁。</text>
+<text x="53" y="1548" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• 普通内核仅拷贝主机 workFifoBuf；isCeColl 在第 1152 行</text>
+<text x="53" y="1572" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  直接 return ncclSuccess。</text>
+
+<rect x="614" y="1412" width="550" height="186" rx="9" fill="#fff0ec" stroke="#dfb5ad" stroke-width="1.5"/>
+<text x="631" y="1442" font-size="19" font-weight="700" fill="#a34243" text-anchor="start">两类会导致失步/死锁的用法边界</text>
+<text x="631" y="1471" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• 部分卡图捕获、部分未捕获（group.cc:279–286）：报错退出</text>
+<text x="631" y="1495" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  时已有卡调用过 In() 却未调用 Out()，通信器屏障永久失步。</text>
+<text x="631" y="1524" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">• 同一次集合中部分卡进方式 1、部分卡退回 P2P：GPU 侧</text>
+<text x="631" y="1548" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  ncclMemOpSync() 与 SendRecv 内核无法配对，直接挂死。</text>
+<text x="631" y="1572" font-size="15.5" font-weight="400" fill="#19344c" text-anchor="start">  因此同组各 rank 的策略与对称窗口资格必须保持一致。</text>
+
+<text x="36" y="1654" font-size="15" font-weight="400" fill="#425e73" text-anchor="start">源码依据：src/group.cc:259–329，src/include/comm.h:574–584、732–765，src/include/group.h:97–124，src/init.cc:920–970、1360–1374。</text>
+</g>
+</svg>
